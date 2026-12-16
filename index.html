@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-MO">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0">
+  <title>澳門超市格價王 · Price Battle</title>
+  <meta name="description" content="澳門超市與藥房極速格價、拍貨架 Label 自動輸入與每日優惠日報工具">
+  <meta name="theme-color" content="#059669">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="澳門格價">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="./css/styles.css">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <!-- 登入與初始連線閘道 -->
+  <section id="auth-screen" class="auth-screen" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="./assets/icon-192.png" alt="澳門格價王" class="auth-logo">
+        <h1>澳門超市格價王</h1>
+        <p class="auth-subtitle">Google Sheets 私人格價總本 · 拍貨架牌 AI 辨識 · 每日優惠日報</p>
+      </div>
+
+      <div class="demo-cta-box">
+        <button id="btn-enter-demo" type="button" class="btn btn-demo btn-block">
+          ✨ 免設定先試用 Demo 澳門格價範例
+        </button>
+        <p class="helper-text">即時體驗查價、橫向比價、現場紅綠燈與優惠日報</p>
+      </div>
+
+      <div class="divider"><span>或連接你的 Google Sheets（正式模式）</span></div>
+
+      <form id="auth-config-form" class="config-form">
+        <label class="field-label" for="auth-gas-url">Google Apps Script 網址 (Web App URL)</label>
+        <input id="auth-gas-url" type="url" class="input" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off">
+
+        <label class="field-label" for="auth-client-id">Google OAuth Client ID（白名單登入）</label>
+        <input id="auth-client-id" type="text" class="input" placeholder="xxxxxxxx.apps.googleusercontent.com" autocomplete="off">
+
+        <button type="submit" class="btn btn-outline btn-block">儲存連線設定並載入 Google 登入</button>
+      </form>
+
+      <div id="google-signin-container" class="google-signin-box"></div>
+      <p id="auth-status-msg" class="auth-status-msg" role="status"></p>
+    </div>
+  </section>
+
+  <!-- 主應用程式外框 -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="top-bar">
+      <div class="top-bar-left">
+        <span class="app-title">澳門格價王</span>
+        <span id="mode-badge" class="mode-badge">Demo 預覽</span>
+      </div>
+      <div class="top-bar-actions">
+        <button id="btn-sync" type="button" class="icon-btn" aria-label="同步資料" title="立即同步 Google Sheets">↻</button>
+        <button id="btn-open-settings" type="button" class="icon-btn" aria-label="設定" title="連線與帳號設定">⚙️</button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- 分頁 1：🔍 極速查價 -->
+      <section id="tab-search" class="tab-panel active" aria-label="極速查價">
+        <div class="search-sticky">
+          <div class="search-box">
+            <span class="search-icon" aria-hidden="true">🔍</span>
+            <input id="search-input" type="search" class="search-input" placeholder="秒查貨品、品牌或超市（例：維他、出前一丁）" autocomplete="off">
+            <button id="btn-clear-search" type="button" class="clear-btn" hidden aria-label="清除搜尋">✕</button>
+          </div>
+          <div id="category-pills" class="pill-strip" role="tablist" aria-label="分類篩選"></div>
+        </div>
+
+        <div id="search-summary-bar" class="summary-bar"></div>
+        <div id="items-list" class="items-list"></div>
+      </section>
+
+      <!-- 分頁 2：📷 拍照 / 手動報價 -->
+      <section id="tab-record" class="tab-panel" aria-label="拍照與手動報價">
+        <!-- 目前逛緊邊間店記憶開關 -->
+        <div class="card store-memory-card">
+          <div class="card-header-row">
+            <span class="section-label">📍 目前逛緊邊間店（自動記憶免重選）</span>
+            <span id="active-store-pill" class="active-store-pill">來來</span>
+          </div>
+          <div id="store-selector-groups" class="store-groups"></div>
+          <div id="custom-store-wrap" class="custom-store-wrap" hidden>
+            <input id="custom-store-input" type="text" class="input" placeholder="輸入自訂店名（如：某區凍肉舖、士多）">
+          </div>
+        </div>
+
+        <!-- 拍貨架價錢牌（AI 自動填表） -->
+        <div class="card camera-card">
+          <div class="camera-actions">
+            <label class="btn btn-primary camera-btn">
+              <span>📷 拍貨架價錢牌（AI 自動填表）</span>
+              <input id="input-camera" type="file" accept="image/*" capture="environment" hidden>
+            </label>
+            <label class="btn btn-secondary gallery-btn">
+              <span>🖼️ 相簿</span>
+              <input id="input-gallery" type="file" accept="image/*" hidden>
+            </label>
+          </div>
+
+          <div id="ocr-preview-wrap" class="ocr-preview-wrap" hidden>
+            <img id="ocr-preview-img" class="ocr-preview-img" alt="貨架價錢牌預覽">
+            <div id="ocr-status-box" class="ocr-status-box"></div>
+          </div>
+        </div>
+
+        <!-- 現場「買唔買得過」即時紅綠燈號 -->
+        <div id="verdict-banner" class="verdict-banner" hidden></div>
+
+        <!-- 報價確認與手動輸入表單 -->
+        <form id="price-form" class="card price-form">
+          <div class="form-row">
+            <label class="field-label" for="form-matched-item">配對物品總本</label>
+            <select id="form-matched-item" class="select">
+              <option value="">＋ 新增為全新總本貨品</option>
+            </select>
+          </div>
+
+          <div class="form-row">
+            <label class="field-label" for="form-name">貨品名稱 *</label>
+            <input id="form-name" type="text" class="input" required placeholder="例如：維他檸檬茶（原味）">
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label class="field-label" for="form-category">分類</label>
+              <select id="form-category" class="select"></select>
+            </div>
+            <div class="form-row">
+              <label class="field-label" for="form-spec">規格包裝</label>
+              <input id="form-spec" type="text" class="input" placeholder="例：250ml x 6包">
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label class="field-label" for="form-total-amount">標準總量（算單位價用）</label>
+              <input id="form-total-amount" type="number" inputmode="decimal" step="any" class="input" placeholder="例：1500">
+            </div>
+            <div class="form-row">
+              <label class="field-label" for="form-unit">單位</label>
+              <select id="form-unit" class="select"></select>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <span class="field-label">計價優惠模式</span>
+            <div id="promo-type-pills" class="promo-type-pills"></div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label class="field-label" for="form-single-price">單買一件標價 (MOP)</label>
+              <input id="form-single-price" type="number" inputmode="decimal" step="0.01" min="0" class="input" placeholder="18.5">
+            </div>
+            <div class="form-row" id="wrap-multi-qty" hidden>
+              <label class="field-label" for="form-multi-qty">需買件數</label>
+              <input id="form-multi-qty" type="number" inputmode="numeric" min="2" value="2" class="input">
+            </div>
+            <div class="form-row" id="wrap-multi-total" hidden>
+              <label class="field-label" for="form-multi-total">多件合共總價 (MOP)</label>
+              <input id="form-multi-total" type="number" inputmode="decimal" step="0.01" min="0" class="input" placeholder="33.0">
+            </div>
+            <div class="form-row" id="wrap-buy-qty" hidden>
+              <label class="field-label" for="form-buy-qty">買幾件</label>
+              <input id="form-buy-qty" type="number" inputmode="numeric" min="1" value="2" class="input">
+            </div>
+            <div class="form-row" id="wrap-free-qty" hidden>
+              <label class="field-label" for="form-free-qty">送幾件</label>
+              <input id="form-free-qty" type="number" inputmode="numeric" min="1" value="1" class="input">
+            </div>
+            <div class="form-row" id="wrap-member-price" hidden>
+              <label class="field-label" for="form-member-price">會員折實價 (MOP)</label>
+              <input id="form-member-price" type="number" inputmode="decimal" step="0.01" min="0" class="input" placeholder="16.0">
+            </div>
+          </div>
+
+          <div class="effective-box">
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label class="field-label" for="form-effective-price">折算最低入手單價 (MOP) *</label>
+                <input id="form-effective-price" type="number" inputmode="decimal" step="0.01" min="0.01" required class="input input-highlight" placeholder="16.5">
+              </div>
+              <div class="form-row">
+                <label class="field-label" for="form-promo-condition">優惠條件標籤</label>
+                <input id="form-promo-condition" type="text" class="input" value="單件價" placeholder="例：買2件共$33">
+              </div>
+            </div>
+            <div id="unit-price-preview" class="unit-price-preview">標準單位價：--</div>
+          </div>
+
+          <div class="form-row">
+            <label class="field-label" for="form-notes">備註（選填，如分店／到期日）</label>
+            <input id="form-notes" type="text" class="input" placeholder="例：高士德分店特價至本週日">
+          </div>
+
+          <input id="form-input-method" type="hidden" value="手動輸入">
+
+          <div class="form-actions">
+            <button id="btn-reset-form" type="button" class="btn btn-outline">清空</button>
+            <button id="btn-submit-price" type="submit" class="btn btn-primary btn-grow">💾 儲存至 Google Sheets</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 分頁 3：📰 每日優惠日報 -->
+      <section id="tab-report" class="tab-panel" aria-label="每日優惠日報">
+        <div class="card report-header-card">
+          <div class="report-header-top">
+            <div>
+              <h2 class="report-title">📰 澳門零售優惠日報</h2>
+              <p id="report-meta" class="report-meta">每日早上 08:00 自動抓取並核對物品總本</p>
+            </div>
+            <select id="report-date-select" class="select select-compact" aria-label="選擇日報日期"></select>
+          </div>
+          <p id="report-plain-summary" class="report-plain-summary"></p>
+        </div>
+
+        <div class="report-section-title">🔥 總本核對：網上發現更低價貨品</div>
+        <div id="report-alerts-list" class="report-list"></div>
+
+        <div class="report-section-title">📢 本澳各零售點最新優惠摘要</div>
+        <div id="report-store-filters" class="pill-strip"></div>
+        <div id="report-summaries-list" class="report-list"></div>
+      </section>
+    </main>
+
+    <!-- 底部三頁導航列 -->
+    <nav class="bottom-nav" aria-label="主導航">
+      <button type="button" class="nav-btn active" data-tab="search">
+        <span class="nav-icon">🔍</span>
+        <span class="nav-label">查價</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="record">
+        <span class="nav-icon">📷</span>
+        <span class="nav-label">報價</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="report">
+        <span class="nav-icon">📰</span>
+        <span class="nav-label">日報</span>
+        <span id="nav-alert-dot" class="nav-badge" hidden>0</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- 商品詳情與各超市橫向比價 Bottom Sheet -->
+  <div id="item-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modal-item-title">
+    <div class="bottom-sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h3 id="modal-item-title" class="sheet-title"></h3>
+          <p id="modal-item-subtitle" class="sheet-subtitle"></p>
+        </div>
+        <button id="btn-close-item-modal" type="button" class="icon-btn" aria-label="關閉">✕</button>
+      </div>
+      <div id="modal-item-body" class="sheet-body"></div>
+      <div class="sheet-footer">
+        <button id="btn-record-this-item" type="button" class="btn btn-primary btn-block">➕ 以此貨品即場報新價</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 設定與帳號管理 Modal -->
+  <div id="settings-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="bottom-sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3 id="settings-modal-title" class="sheet-title">⚙️ 連線與帳號設定</h3>
+        <button id="btn-close-settings" type="button" class="icon-btn" aria-label="關閉">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div id="settings-account-box" class="account-box"></div>
+        <form id="settings-form" class="config-form">
+          <label class="field-label" for="settings-gas-url">Google Apps Script 網址</label>
+          <input id="settings-gas-url" type="url" class="input" placeholder="https://script.google.com/macros/s/.../exec">
+
+          <label class="field-label" for="settings-client-id">Google OAuth Client ID</label>
+          <input id="settings-client-id" type="text" class="input" placeholder="xxxxxxxx.apps.googleusercontent.com">
+
+          <button type="submit" class="btn btn-primary btn-block">儲存設定</button>
+        </form>
+        <div class="settings-actions">
+          <button id="btn-switch-mode" type="button" class="btn btn-outline btn-block"></button>
+          <button id="btn-logout" type="button" class="btn btn-danger-outline btn-block" hidden>登出 Google 帳號</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
