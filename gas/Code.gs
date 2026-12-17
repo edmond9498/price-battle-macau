@@ -734,34 +734,42 @@ function handleOcrLabel_(payload) {
     },
   };
 
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
-  let lastErr = '';
+  const models = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite'];
+  const errors = [];
   for (let i = 0; i < models.length; i++) {
     const endpoint =
-      `https://generativelanguage.googleapis.com/v1beta/models/${models[i]}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      `https://generativelanguage.googleapis.com/v1beta/models/${models[i]}:generateContent`;
     const resp = UrlFetchApp.fetch(endpoint, {
       method: 'post',
       contentType: 'application/json',
+      headers: {
+        'x-goog-api-key': apiKey,
+      },
       payload: JSON.stringify(body),
       muteHttpExceptions: true,
     });
     if (resp.getResponseCode() === 200) {
       const json = JSON.parse(resp.getContentText());
-      const text =
-        json.candidates &&
-        json.candidates[0] &&
-        json.candidates[0].content &&
-        json.candidates[0].content.parts &&
-        json.candidates[0].content.parts[0] &&
-        json.candidates[0].content.parts[0].text;
+      const parts =
+        (json.candidates &&
+          json.candidates[0] &&
+          json.candidates[0].content &&
+          json.candidates[0].content.parts) ||
+        [];
+      const textParts = parts.filter(function (p) {
+        return p && !p.thought && p.text;
+      });
+      const text = textParts.length > 0 ? textParts[textParts.length - 1].text : '';
       if (text) {
         return parseGeminiJson_(text);
       }
+      errors.push(`${models[i]}: empty response`);
+    } else {
+      errors.push(`${models[i]} HTTP ${resp.getResponseCode()}: ${resp.getContentText().slice(0, 180)}`);
     }
-    lastErr = `HTTP ${resp.getResponseCode()}: ${resp.getContentText().slice(0, 200)}`;
   }
 
-  throw makeError_(`Gemini 圖片辨識失敗（${lastErr}）`, 'OCR_FAILED');
+  throw makeError_(`Gemini 圖片辨識失敗（${errors.join(' | ')}）`, 'OCR_FAILED');
 }
 
 function parseGeminiJson_(text) {
