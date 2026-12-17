@@ -67,6 +67,8 @@ def _clean_text(raw: str, max_chars: int = 3500) -> str:
 
 
 def _looks_like_flyer_image(img_url: str, alt_text: str = "") -> bool:
+    if not img_url or img_url.strip().lower().startswith("data:"):
+        return False
     hay = f"{img_url} {alt_text}".lower()
     if any(skip in hay for skip in ("logo", "icon", "favicon", "arrow", "sprite", "avatar", ".svg")):
         return False
@@ -77,6 +79,8 @@ def _looks_like_flyer_image(img_url: str, alt_text: str = "") -> bool:
 
 
 def _download_image_b64(url: str, timeout: int = 15, max_bytes: int = 1_800_000) -> Dict[str, Any] | None:
+    if not url or not url.lower().startswith(("http://", "https://")):
+        return None
     try:
         import requests
 
@@ -132,10 +136,12 @@ def _scrape_with_playwright(source: Dict[str, Any]) -> Dict[str, Any]:
                     }))""",
                 )
                 for img in imgs:
-                    src = img.get("src") or ""
-                    if not src:
+                    src = (img.get("src") or "").strip()
+                    if not src or src.lower().startswith("data:"):
                         continue
                     full_url = urljoin(url, src)
+                    if not full_url.lower().startswith(("http://", "https://")):
+                        continue
                     if _looks_like_flyer_image(full_url, img.get("alt", "")) or (
                         img.get("w", 0) >= 480 and img.get("h", 0) >= 480
                     ):

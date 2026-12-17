@@ -197,24 +197,31 @@ def analyze_promos_with_gemini(
         },
     }
 
-    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
-    last_error = ""
+    models = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"]
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+    errors: List[str] = []
     for model in models:
-        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        resp = requests.post(endpoint, json=payload, timeout=90)
+        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        resp = requests.post(endpoint, headers=headers, json=payload, timeout=120)
         if resp.status_code == 200:
             data = resp.json()
             candidates = data.get("candidates") or []
             if candidates:
-                text = (
-                    candidates[0]
-                    .get("content", {})
-                    .get("parts", [{}])[0]
-                    .get("text", "")
-                )
+                resp_parts = candidates[0].get("content", {}).get("parts") or []
+                non_thought_texts = [
+                    p.get("text", "")
+                    for p in resp_parts
+                    if isinstance(p, dict) and not p.get("thought") and p.get("text")
+                ]
+                text = non_thought_texts[-1] if non_thought_texts else ""
                 if text:
                     raw_report = json.loads(_strip_json_fences(text))
                     return validate_and_enrich_alerts(raw_report, master_items, report_date=today_str)
-        last_error = f"{model} HTTP {resp.status_code}: {resp.text[:250]}"
+            errors.append(f"{model}: empty candidate response")
+        else:
+            errors.append(f"{model} HTTP {resp.status_code}: {resp.text[:250]}")
 
-    raise RuntimeError(f"Gemini 日報分析失敗：{last_error}")
+    raise RuntimeError(f"Gemini 日報分析失敗：{' | '.join(errors)}")
