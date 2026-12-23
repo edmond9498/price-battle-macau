@@ -22,6 +22,7 @@ const SHEET_NAMES = {
   MATRIX: '各超市橫向比價表',
   HISTORY: '價格歷史流水帳',
   REPORTS: '優惠日報',
+  DAILY_DEALS: '每日特價明細',
 };
 
 const TRACKED_STORES = [
@@ -80,8 +81,27 @@ const REPORT_HEADERS = [
   '生成時間',
   '破底價數量',
   '破底價核對JSON',
-  '各店優惠摘要JSON',
+  '海報與全店優惠JSON',
   '純文字摘要',
+];
+
+const DAILY_DEALS_HEADERS = [
+  '特價ID',
+  '更新日期',
+  '零售點',
+  '分類',
+  '貨品名稱',
+  '規格容量',
+  '折算單件價(MOP)',
+  '原價/標價(MOP)',
+  '優惠條件',
+  '優惠期',
+  '縮圖網址',
+  '原版海報網址',
+  '所屬海報ID',
+  '配對總本ID',
+  '總本核對狀態',
+  '比總本慳(MOP)',
 ];
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days for smooth iPhone Home Screen PWA login
@@ -117,7 +137,11 @@ function setupWorkbook() {
 
   ensureSheet_(ss, SHEET_NAMES.REPORTS, REPORT_HEADERS, '#B45309');
 
-  return { ok: true, message: '已完成四張澳門格價工作表初始化！' };
+  const dailyDeals = ensureSheet_(ss, SHEET_NAMES.DAILY_DEALS, DAILY_DEALS_HEADERS, '#D97706');
+  dailyDeals.getRange('G2:H').setNumberFormat('#,##0.00');
+  dailyDeals.getRange('P2:P').setNumberFormat('#,##0.00');
+
+  return { ok: true, message: '已完成五張澳門格價工作表初始化！' };
 }
 
 function ensureSheet_(ss, name, headers, headerColor) {
@@ -354,7 +378,11 @@ function verifyAutomationSecret_(provided) {
 
 function getSheets_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (!ss.getSheetByName(SHEET_NAMES.MASTER) || !ss.getSheetByName(SHEET_NAMES.MATRIX)) {
+  if (
+    !ss.getSheetByName(SHEET_NAMES.MASTER) ||
+    !ss.getSheetByName(SHEET_NAMES.MATRIX) ||
+    !ss.getSheetByName(SHEET_NAMES.DAILY_DEALS)
+  ) {
     setupWorkbook();
   }
   return {
@@ -362,6 +390,7 @@ function getSheets_() {
     matrix: ss.getSheetByName(SHEET_NAMES.MATRIX),
     history: ss.getSheetByName(SHEET_NAMES.HISTORY),
     reports: ss.getSheetByName(SHEET_NAMES.REPORTS),
+    dailyDeals: ss.getSheetByName(SHEET_NAMES.DAILY_DEALS),
   };
 }
 
@@ -369,9 +398,11 @@ function handleBootstrap_() {
   const sheets = getSheets_();
   const items = readFullItems_(sheets);
   const dailyReports = readRecentReports_(sheets.reports, 14);
+  const dailyPromoItems = readDailyPromoItems_(sheets.dailyDeals, items);
   return {
     items: items,
     dailyReports: dailyReports,
+    dailyPromoItems: dailyPromoItems,
     syncedAt: new Date().toISOString(),
   };
 }
@@ -448,13 +479,58 @@ function readRecentReports_(reportSheet, limit) {
     .slice()
     .reverse()
     .slice(0, limit || 14)
-    .map((r) => ({
-      date: formatDateOnly_(r[0]),
-      generatedAt: String(r[1] || ''),
-      lowerPriceAlerts: safeJsonParse_(r[3], []),
-      storeSummaries: safeJsonParse_(r[4], []),
-      plainSummary: String(r[5] || ''),
-    }));
+    .map((r) => {
+      const col5 = safeJsonParse_(r[4], {});
+      const isRichPayload = col5 && !Array.isArray(col5) && typeof col5 === 'object';
+      return {
+        date: formatDateOnly_(r[0]),
+        generatedAt: String(r[1] || ''),
+        lowerPriceAlerts: safeJsonParse_(r[3], []),
+        posters: isRichPayload && Array.isArray(col5.posters) ? col5.posters : [],
+        storeWideOffers: isRichPayload && Array.isArray(col5.storeWideOffers) ? col5.storeWideOffers : [],
+        plainSummary: String(r[5] || ''),
+      };
+    });
+}
+
+function readDailyPromoItems_(dailyDealsSheet, masterItems) {
+  const rows = readDataRows_(dailyDealsSheet, DAILY_DEALS_HEADERS.length);
+  const masterById = {};
+  (masterItems || []).forEach((it) => {
+    masterById[it.itemId] = it;
+  });
+
+  return rows
+    .filter((r) => r[0] && r[4] && toNum_(r[6]) > 0)
+    .map((r) => {
+      const matchedId = String(r[13] || '').trim();
+      const master = matchedId ? masterById[matchedId] : null;
+      const effectivePrice = toNum_(r[6]);
+      const originalPrice = toNum_(r[7]) || null;
+      const savedAmount = toNum_(r[15]);
+      const auditStatus = String(r[14] || '未在總本');
+      return {
+        dealId: String(r[0] || ''),
+        date: formatDateOnly_(r[1]),
+        store: String(r[2] || '其他店舖'),
+        category: String(r[3] || '其他'),
+        name: String(r[4] || ''),
+        spec: String(r[5] || ''),
+        effectivePrice: effectivePrice,
+        originalPrice: originalPrice,
+        promoCondition: String(r[8] || '特價'),
+        validUntil: String(r[9] || ''),
+        imageUrl: String(r[10] || ''),
+        posterImageUrl: String(r[11] || ''),
+        posterId: String(r[12] || ''),
+        matchedItemId: matchedId,
+        masterLowestPrice: master ? master.lowestPrice : null,
+        masterLowestStore: master ? master.lowestStore : '',
+        auditStatus: auditStatus,
+        isLowerThanMaster: auditStatus.indexOf('破底價') !== -1 || savedAmount > 0,
+        savedAmount: savedAmount,
+      };
+    });
 }
 
 function handleAddPrice_(record, userEmail) {
@@ -648,32 +724,43 @@ function handlePromoteOnlineDeal_(payload, userEmail) {
   const itemId = String(payload.itemId || '').trim();
   const deal = payload.deal || {};
   const sheets = getSheets_();
-  const rows = readDataRows_(sheets.master, MASTER_HEADERS.length);
   let target = null;
-  for (let i = 0; i < rows.length; i++) {
-    if (String(rows[i][0]).trim() === itemId) {
-      target = rows[i];
-      break;
+
+  if (itemId) {
+    const rows = readDataRows_(sheets.master, MASTER_HEADERS.length);
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i][0]).trim() === itemId) {
+        target = rows[i];
+        break;
+      }
     }
   }
-  if (!target) {
-    throw makeError_(`找不到貨品：${itemId}`, 'NOT_FOUND');
+
+  const effective = toNum_(deal.onlinePrice || deal.effectivePrice);
+  const single = toNum_(deal.originalPrice) || effective;
+  const store = String(deal.onlineStore || deal.store || '其他店舖');
+  const name = target ? String(target[2]) : String(deal.itemName || deal.name || '').trim();
+  const spec = target ? String(target[3]) : String(deal.spec || '').trim();
+  const category = target ? String(target[1] || '其他') : String(deal.category || '其他');
+
+  if (!name || effective <= 0) {
+    throw makeError_('缺少有效貨品名稱或特價金額', 'BAD_REQUEST');
   }
 
   return handleAddPrice_(
     {
-      itemId: itemId,
-      category: String(target[1] || '其他'),
-      name: String(target[2] || deal.itemName || ''),
-      spec: String(target[3] || deal.spec || ''),
-      totalAmount: toNum_(target[4]) || '',
-      unit: String(target[5] || '個'),
-      store: String(deal.onlineStore || '其他店舖'),
-      singlePrice: toNum_(deal.onlinePrice),
-      effectivePrice: toNum_(deal.onlinePrice),
-      promoCondition: String(deal.promoCondition || '網上優惠核實'),
-      inputMethod: '日報核實轉入',
-      notes: `從每日優惠日報核實轉為實測價（原有效期：${deal.validUntil || '當期'}）`,
+      itemId: target ? itemId : '',
+      category: category,
+      name: name,
+      spec: spec,
+      totalAmount: target ? toNum_(target[4]) || '' : '',
+      unit: target ? String(target[5] || '個') : '個',
+      store: store,
+      singlePrice: single,
+      effectivePrice: effective,
+      promoCondition: String(deal.promoCondition || '日報特價收入'),
+      inputMethod: target ? '日報核實轉入' : '日報收入總本',
+      notes: `從每日優惠日報加入（原有效期：${deal.validUntil || '當期'}）`,
     },
     userEmail
   );
@@ -810,11 +897,42 @@ function handleAutomationPublishReport_(payload) {
   const generatedAt = String(
     report.generatedAt || Utilities.formatDate(now, 'Asia/Macau', 'yyyy-MM-dd HH:mm') + ' (澳門時間)'
   );
+  const promoItems = Array.isArray(report.promoItems) ? report.promoItems : [];
   const alerts = Array.isArray(report.lowerPriceAlerts) ? report.lowerPriceAlerts : [];
-  const summaries = Array.isArray(report.storeSummaries) ? report.storeSummaries : [];
+  const posters = Array.isArray(report.posters) ? report.posters : [];
+  const storeWideOffers = Array.isArray(report.storeWideOffers) ? report.storeWideOffers : [];
   const plainSummary = String(report.plainSummary || '');
 
-  // 1. 寫入或覆蓋當日「優惠日報」列
+  // 1. 覆蓋更新「每日特價明細」工作表（只保留最新當期有效精確特價）
+  const lastDealRow = sheets.dailyDeals.getLastRow();
+  if (lastDealRow > 1) {
+    sheets.dailyDeals.getRange(2, 1, lastDealRow - 1, DAILY_DEALS_HEADERS.length).clearContent();
+  }
+  const validRows = promoItems
+    .filter((item) => item && item.name && toNum_(item.effectivePrice) > 0)
+    .map((item, idx) => [
+      String(item.dealId || 'DEAL-' + String(idx + 1).padStart(3, '0')),
+      dateStr,
+      String(item.store || '其他店舖'),
+      String(item.category || '其他'),
+      String(item.name || ''),
+      String(item.spec || ''),
+      round2_(toNum_(item.effectivePrice)),
+      toNum_(item.originalPrice) > 0 ? round2_(toNum_(item.originalPrice)) : '',
+      String(item.promoCondition || '特價'),
+      String(item.validUntil || ''),
+      String(item.imageUrl || ''),
+      String(item.posterImageUrl || ''),
+      String(item.posterId || ''),
+      String(item.matchedItemId || ''),
+      String(item.auditStatus || '未在總本'),
+      toNum_(item.savedAmount) > 0 ? round2_(toNum_(item.savedAmount)) : '',
+    ]);
+  if (validRows.length > 0) {
+    sheets.dailyDeals.getRange(2, 1, validRows.length, DAILY_DEALS_HEADERS.length).setValues(validRows);
+  }
+
+  // 2. 寫入或覆蓋當日「優惠日報」總覽列（含海報畫廊與全店滿減小貼士，零外部連結）
   const reportRows = readDataRows_(sheets.reports, REPORT_HEADERS.length);
   let existingRow = -1;
   for (let i = 0; i < reportRows.length; i++) {
@@ -824,12 +942,16 @@ function handleAutomationPublishReport_(payload) {
     }
   }
 
+  const metaJson = JSON.stringify({
+    posters: posters,
+    storeWideOffers: storeWideOffers,
+  });
   const rowValues = [
     dateStr,
     generatedAt,
     alerts.length,
     JSON.stringify(alerts),
-    JSON.stringify(summaries),
+    metaJson,
     plainSummary,
   ];
   if (existingRow > 0) {
@@ -838,7 +960,7 @@ function handleAutomationPublishReport_(payload) {
     sheets.reports.appendRow(rowValues);
   }
 
-  // 2. 雙軌並存寫入「物品總本」M~O 欄（嚴格不覆蓋 H 欄實測最低價！）
+  // 3. 雙軌並存寫入「物品總本」M~O 欄（嚴格不覆蓋 H 欄實測最低價！）
   const masterRows = readDataRows_(sheets.master, MASTER_HEADERS.length);
   const rowIndexById = {};
   for (let i = 0; i < masterRows.length; i++) {
@@ -864,6 +986,8 @@ function handleAutomationPublishReport_(payload) {
 
   return {
     date: dateStr,
+    promoItemsCount: validRows.length,
+    postersCount: posters.length,
     alertsCount: alerts.length,
     updatedMasterCount: updatedMasterCount,
   };
