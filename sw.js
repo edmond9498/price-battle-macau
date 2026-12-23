@@ -1,4 +1,4 @@
-const CACHE_NAME = 'price-battle-macau-v1';
+const CACHE_NAME = 'price-battle-macau-v2';
 
 const PRECACHE_ASSETS = [
   './',
@@ -55,8 +55,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Same-origin static assets: Stale-While-Revalidate so basement supermarkets still load instantly
   if (url.origin === self.location.origin) {
+    // 每日覆蓋更新的 DM 海報與單品縮圖採 Network-First，確保隔天立刻看到新一期海報，離線時才用快取
+    if (url.pathname.includes('/data/daily-media/')) {
+      event.respondWith(
+        fetch(request)
+          .then((response) => {
+            if (response && response.ok) {
+              const cloned = response.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, cloned));
+            }
+            return response;
+          })
+          .catch(() => caches.match(request))
+      );
+      return;
+    }
+
+    // App Shell 採 Stale-While-Revalidate，超市地庫弱網秒開
     event.respondWith(
       caches.match(request).then((cached) => {
         const networkFetch = fetch(request)

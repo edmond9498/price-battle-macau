@@ -210,25 +210,70 @@
         </form>
       </section>
 
-      <!-- 分頁 3：📰 每日優惠日報 -->
+      <!-- 分頁 3：📰 每日精確特價與海報日報（零外部連結） -->
       <section id="tab-report" class="tab-panel" aria-label="每日優惠日報">
         <div class="card report-header-card">
           <div class="report-header-top">
             <div>
-              <h2 class="report-title">📰 澳門零售優惠日報</h2>
-              <p id="report-meta" class="report-meta">每日早上 08:00 自動抓取並核對物品總本</p>
+              <h2 class="report-title">📰 澳門每日特價圖鑑</h2>
+              <p id="report-meta" class="report-meta">每日早上 08:00 自動拆解最新 DM 與精確價錢</p>
             </div>
-            <select id="report-date-select" class="select select-compact" aria-label="選擇日報日期"></select>
           </div>
           <p id="report-plain-summary" class="report-plain-summary"></p>
         </div>
 
-        <div class="report-section-title">🔥 總本核對：網上發現更低價貨品</div>
-        <div id="report-alerts-list" class="report-list"></div>
+        <!-- 頂部可摺疊：💳 支付與全店滿減小貼士 -->
+        <details id="store-wide-details" class="card collapsible-card" hidden>
+          <summary class="collapsible-summary">
+            <span>💳 支付與全店滿減小貼士</span>
+            <span id="store-wide-count" class="count-pill">0</span>
+          </summary>
+          <ul id="store-wide-list" class="store-wide-list"></ul>
+        </details>
 
-        <div class="report-section-title">📢 本澳各零售點最新優惠摘要</div>
-        <div id="report-store-filters" class="pill-strip"></div>
-        <div id="report-summaries-list" class="report-list"></div>
+        <!-- 頂部可摺疊：🛒 今日買餸清單 -->
+        <details id="shopping-list-details" class="card collapsible-card shopping-card" hidden>
+          <summary class="collapsible-summary">
+            <span>🛒 今日買餸清單</span>
+            <span id="shopping-list-count" class="count-pill shopping-pill">0</span>
+          </summary>
+          <div id="shopping-list-body" class="shopping-list-body"></div>
+          <div class="shopping-list-footer">
+            <button id="btn-clear-shopping-list" type="button" class="btn btn-outline btn-sm">清空清單</button>
+          </div>
+        </details>
+
+        <!-- 雙視圖切換：精確特價商品卡 vs DM 原版海報畫廊 -->
+        <div class="segmented-control" role="tablist" aria-label="日報瀏覽模式">
+          <button id="btn-view-deals" type="button" class="seg-btn active" data-report-view="deals">🏷️ 精確特價商品卡</button>
+          <button id="btn-view-posters" type="button" class="seg-btn" data-report-view="posters">🖼️ DM 原版海報畫廊</button>
+        </div>
+
+        <!-- 視圖 A：精確特價商品卡 -->
+        <div id="report-deals-view">
+          <div class="report-toolbar">
+            <div class="search-box report-search-box">
+              <span class="search-icon" aria-hidden="true">🔍</span>
+              <input id="report-search-input" type="search" class="search-input" placeholder="篩選今日特價品名、規格或店舖" autocomplete="off">
+              <button id="btn-clear-report-search" type="button" class="clear-btn" hidden aria-label="清除篩選">✕</button>
+            </div>
+            <select id="report-sort-select" class="select select-compact" aria-label="特價排序方式">
+              <option value="audit">破底價優先</option>
+              <option value="price_asc">價錢由低至高</option>
+              <option value="store">按超市分組</option>
+            </select>
+          </div>
+
+          <div id="report-store-filters" class="pill-strip"></div>
+          <div id="report-category-filters" class="pill-strip pill-strip-compact"></div>
+          <div id="report-deals-summary" class="summary-bar"></div>
+          <div id="report-deals-list" class="deals-list"></div>
+        </div>
+
+        <!-- 視圖 B：DM 原版海報畫廊 -->
+        <div id="report-posters-view" hidden>
+          <div id="report-posters-grid" class="posters-grid"></div>
+        </div>
       </section>
     </main>
 
@@ -293,6 +338,25 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- 全螢幕高清圖片／DM 原版海報檢視燈箱 -->
+  <div id="media-lightbox" class="lightbox-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div class="lightbox-topbar">
+      <div class="lightbox-title-wrap">
+        <strong id="lightbox-title" class="lightbox-title"></strong>
+        <span id="lightbox-subtitle" class="lightbox-subtitle"></span>
+      </div>
+      <div class="lightbox-controls">
+        <button id="btn-lightbox-toggle-src" type="button" class="btn btn-sm btn-secondary" hidden>切換原版 DM</button>
+        <button id="btn-lightbox-zoom" type="button" class="btn btn-sm btn-secondary">🔍 放大 2x</button>
+        <button id="btn-close-lightbox" type="button" class="icon-btn" aria-label="關閉圖片">✕</button>
+      </div>
+    </div>
+    <div id="lightbox-stage" class="lightbox-stage">
+      <img id="lightbox-img" class="lightbox-img" alt="優惠大圖檢視">
+    </div>
+    <div id="lightbox-poster-items" class="lightbox-poster-items" hidden></div>
   </div>
 
   <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
