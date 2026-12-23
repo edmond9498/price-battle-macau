@@ -15,6 +15,7 @@ export const STORAGE_KEYS = {
   CACHE: 'pbm_bootstrap_cache_v1',
   CURRENT_STORE: 'pbm_current_store_v1',
   DEMO_STATE: 'pbm_demo_state_v1',
+  SHOPPING_LIST: 'pbm_shopping_list_v1',
 };
 
 export const MACAU_STORE_GROUPS = [

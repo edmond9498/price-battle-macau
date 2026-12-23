@@ -7,6 +7,7 @@ import {
   ITEM_CATEGORIES,
   MACAU_STORE_GROUPS,
   PROMO_TYPES,
+  STORAGE_KEYS,
   UNIT_OPTIONS,
   getCurrentStore,
   loadSettings,
@@ -39,14 +40,25 @@ import { renderGoogleSignInButton, signOutGoogle } from './auth.js';
 const state = {
   items: [],
   dailyReports: [],
+  dailyPromoItems: [],
   syncedAt: '',
   activeTab: 'search',
   searchQuery: '',
   activeCategory: '全部',
   currentStore: getCurrentStore(),
   activePromoType: 'single',
-  selectedReportDate: '',
+  reportView: 'deals',
+  reportSearchQuery: '',
+  reportSort: 'audit',
   selectedReportStore: '全部',
+  selectedReportCategory: '全部',
+  shoppingList: loadShoppingList(),
+  lightbox: {
+    primarySrc: '',
+    altSrc: '',
+    showingAlt: false,
+    zoomed: false,
+  },
   modalItemId: null,
 };
 
@@ -117,12 +129,36 @@ function cacheElements() {
     'btn-reset-form',
     'btn-submit-price',
     'report-meta',
-    'report-date-select',
     'report-plain-summary',
-    'report-alerts-list',
+    'store-wide-details',
+    'store-wide-count',
+    'store-wide-list',
+    'shopping-list-details',
+    'shopping-list-count',
+    'shopping-list-body',
+    'btn-clear-shopping-list',
+    'btn-view-deals',
+    'btn-view-posters',
+    'report-deals-view',
+    'report-posters-view',
+    'report-search-input',
+    'btn-clear-report-search',
+    'report-sort-select',
     'report-store-filters',
-    'report-summaries-list',
+    'report-category-filters',
+    'report-deals-summary',
+    'report-deals-list',
+    'report-posters-grid',
     'nav-alert-dot',
+    'media-lightbox',
+    'lightbox-title',
+    'lightbox-subtitle',
+    'btn-lightbox-toggle-src',
+    'btn-lightbox-zoom',
+    'btn-close-lightbox',
+    'lightbox-stage',
+    'lightbox-img',
+    'lightbox-poster-items',
     'item-modal',
     'modal-item-title',
     'modal-item-subtitle',
@@ -386,11 +422,58 @@ function bindEvents() {
   els['btn-reset-form'].addEventListener('click', resetPriceForm);
   els['price-form'].addEventListener('submit', handlePriceFormSubmit);
 
-  // 日報日期與篩選
-  els['report-date-select'].addEventListener('change', (e) => {
-    state.selectedReportDate = e.target.value;
-    state.selectedReportStore = '全部';
-    renderDailyReport();
+  // 日報雙視圖切換、搜尋、排序與買餸清單
+  document.querySelectorAll('[data-report-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.reportView = btn.dataset.reportView;
+      els['btn-view-deals'].classList.toggle('active', state.reportView === 'deals');
+      els['btn-view-posters'].classList.toggle('active', state.reportView === 'posters');
+      els['report-deals-view'].hidden = state.reportView !== 'deals';
+      els['report-posters-view'].hidden = state.reportView !== 'posters';
+    });
+  });
+
+  els['report-search-input'].addEventListener('input', (e) => {
+    state.reportSearchQuery = e.target.value;
+    els['btn-clear-report-search'].hidden = !state.reportSearchQuery;
+    renderDailyDealsList();
+  });
+
+  els['btn-clear-report-search'].addEventListener('click', () => {
+    state.reportSearchQuery = '';
+    els['report-search-input'].value = '';
+    els['btn-clear-report-search'].hidden = true;
+    renderDailyDealsList();
+    els['report-search-input'].focus();
+  });
+
+  els['report-sort-select'].addEventListener('change', (e) => {
+    state.reportSort = e.target.value;
+    renderDailyDealsList();
+  });
+
+  els['btn-clear-shopping-list'].addEventListener('click', () => {
+    state.shoppingList = [];
+    saveShoppingList(state.shoppingList);
+    renderShoppingList();
+    renderDailyDealsList();
+    showToast('已清空今日買餸清單');
+  });
+
+  // 全螢幕高清圖片燈箱控制
+  els['btn-close-lightbox'].addEventListener('click', closeLightbox);
+  els['btn-lightbox-zoom'].addEventListener('click', () => {
+    state.lightbox.zoomed = !state.lightbox.zoomed;
+    els['lightbox-stage'].classList.toggle('zoomed', state.lightbox.zoomed);
+    els['btn-lightbox-zoom'].textContent = state.lightbox.zoomed ? '🔍 還原 1x' : '🔍 放大 2x';
+  });
+  els['btn-lightbox-toggle-src'].addEventListener('click', () => {
+    if (!state.lightbox.altSrc) return;
+    state.lightbox.showingAlt = !state.lightbox.showingAlt;
+    els['lightbox-img'].src = state.lightbox.showingAlt
+      ? state.lightbox.altSrc
+      : state.lightbox.primarySrc;
+    els['btn-lightbox-toggle-src'].textContent = state.lightbox.showingAlt ? '回看單品圖' : '切換原版 DM';
   });
 
   // 商品詳情 Bottom Sheet
@@ -501,11 +584,8 @@ async function syncFromBackend(showSuccessToast = false) {
 function applyBootstrapData(data) {
   state.items = Array.isArray(data?.items) ? data.items : [];
   state.dailyReports = Array.isArray(data?.dailyReports) ? data.dailyReports : [];
+  state.dailyPromoItems = Array.isArray(data?.dailyPromoItems) ? data.dailyPromoItems : [];
   state.syncedAt = data?.syncedAt || '';
-
-  if (state.dailyReports.length > 0 && !state.selectedReportDate) {
-    state.selectedReportDate = state.dailyReports[0].date;
-  }
 
   renderItemsList();
   renderMatchedItemSelect();
@@ -960,104 +1040,126 @@ async function handlePriceFormSubmit(e) {
   }
 }
 
-/* ==================== 分頁 3：每日優惠日報 ==================== */
+/* ==================== 分頁 3：每日視覺圖鑑與海報畫廊（零外部連結） ==================== */
+
+function loadShoppingList() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SHOPPING_LIST);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveShoppingList(list) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.SHOPPING_LIST, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function updateNavAlertBadge() {
-  const latest = state.dailyReports[0];
-  const count = latest?.lowerPriceAlerts?.length || 0;
+  const lowerCount = state.dailyPromoItems.filter((d) => d.isLowerThanMaster).length;
+  const fallbackCount = state.dailyReports[0]?.lowerPriceAlerts?.length || 0;
+  const count = lowerCount || fallbackCount;
   els['nav-alert-dot'].hidden = count <= 0;
   els['nav-alert-dot'].textContent = String(count);
 }
 
 function renderDailyReport() {
-  if (state.dailyReports.length === 0) {
-    els['report-date-select'].innerHTML = '<option value="">暫無日報</option>';
-    els['report-plain-summary'].textContent = '尚未收到每日優惠日報。請於 GitHub Actions 啟用定時排程或按「Run workflow」手動生成首份日報。';
-    els['report-alerts-list'].innerHTML = '<div class="empty-state">暫無破底價核對紀錄</div>';
-    els['report-store-filters'].innerHTML = '';
-    els['report-summaries-list'].innerHTML = '<div class="empty-state">暫無各店優惠摘要</div>';
-    return;
+  const latest = state.dailyReports[0] || null;
+  const posters = Array.isArray(latest?.posters) ? latest.posters : [];
+  const storeWideOffers = Array.isArray(latest?.storeWideOffers) ? latest.storeWideOffers : [];
+
+  if (!latest && state.dailyPromoItems.length === 0) {
+    els['report-meta'].textContent = '每日早上 08:00 自動抓取澳門各大超市與藥房精確特價';
+    els['report-plain-summary'].textContent =
+      '尚未收到最新特價數據。每日早上 08:00 會自動更新並存入「每日特價明細」。';
+  } else {
+    els['report-meta'].textContent = `最新更新：${latest?.generatedAt || latest?.date || '今日'} · 零外部跳轉純圖文數據`;
+    els['report-plain-summary'].textContent =
+      latest?.plainSummary ||
+      `共收錄 ${state.dailyPromoItems.length} 件精確標價特價品與 ${posters.length} 張原版 DM 海報。`;
   }
 
-  els['report-date-select'].innerHTML = state.dailyReports
-    .map((r) => `<option value="${escapeHtml(r.date)}">${escapeHtml(r.date)}</option>`)
-    .join('');
-
-  const report =
-    state.dailyReports.find((r) => r.date === state.selectedReportDate) || state.dailyReports[0];
-  state.selectedReportDate = report.date;
-  els['report-date-select'].value = report.date;
-  els['report-meta'].textContent = `生成時間：${report.generatedAt || report.date}`;
-  els['report-plain-summary'].textContent =
-    report.plainSummary || `已核對物品總本，發現 ${report.lowerPriceAlerts?.length || 0} 項更低價貨品。`;
-
-  // 1. 破底價清單
-  const alerts = Array.isArray(report.lowerPriceAlerts) ? report.lowerPriceAlerts : [];
-  if (alerts.length === 0) {
-    els['report-alerts-list'].innerHTML =
-      '<div class="empty-state">今日網上優惠未發現低於你「物品總本」實測最低價的貨品 👍</div>';
-  } else {
-    els['report-alerts-list'].innerHTML = alerts
+  // 1. 頂部可摺疊：💳 支付與全店滿減小貼士
+  if (storeWideOffers.length > 0) {
+    els['store-wide-details'].hidden = false;
+    els['store-wide-count'].textContent = String(storeWideOffers.length);
+    els['store-wide-list'].innerHTML = storeWideOffers
       .map(
-        (a, idx) => `
-        <article class="alert-card">
-          <div class="alert-card-head">
-            <div>
-              <h3 class="item-name">${escapeHtml(a.itemName)}</h3>
-              <div class="item-meta">${escapeHtml(a.spec || '')} · ${escapeHtml(a.promoCondition || '限時優惠')}${a.validUntil ? ` · 至 ${escapeHtml(a.validUntil)}` : ''}</div>
-            </div>
-            <span class="savings-pill">慳 ${formatMop(a.savedAmount)}</span>
-          </div>
-          <div class="alert-compare">
-            <div class="compare-box online">
-              <div class="compare-label">網上新低（${escapeHtml(a.onlineStore)}）</div>
-              <div class="compare-price">${formatMop(a.onlinePrice)}</div>
-            </div>
-            <div class="compare-box">
-              <div class="compare-label">總本原最低（${escapeHtml(a.masterLowestStore || '--')}）</div>
-              <div class="compare-price">${formatMop(a.masterLowestPrice)}</div>
-            </div>
-          </div>
-          <div class="alert-footer">
-            <span class="alert-note">已自動寫入總本「網上特價提示」（未覆蓋實測價）</span>
-            <button type="button" class="btn btn-primary btn-sm btn-promote-deal" data-alert-index="${idx}">
-              ✅ 到店核實轉實測價
-            </button>
-          </div>
-        </article>
-      `
+        (off) =>
+          `<li><strong>【${escapeHtml(off.store)}】</strong>${escapeHtml(off.title)}${off.validUntil ? `（至 ${escapeHtml(off.validUntil)}）` : ''}</li>`
       )
       .join('');
-
-    els['report-alerts-list'].querySelectorAll('.btn-promote-deal').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const deal = alerts[Number(btn.dataset.alertIndex)];
-        if (!deal) return;
-        btn.disabled = true;
-        btn.textContent = '更新中...';
-        try {
-          const res = await promoteOnlineDealToVerified(deal.itemId, deal);
-          if (Array.isArray(res?.items)) {
-            state.items = res.items;
-          } else {
-            await syncFromBackend(false);
-          }
-          renderItemsList();
-          renderMatchedItemSelect();
-          btn.textContent = '已轉為實測最低價 ✓';
-          showToast(`已將【${deal.onlineStore} ${formatMop(deal.onlinePrice)}】寫入實測最低價`);
-        } catch (err) {
-          btn.disabled = false;
-          btn.textContent = '✅ 到店核實轉實測價';
-          showToast(`更新失敗：${err.message}`);
-        }
-      });
-    });
+  } else {
+    els['store-wide-details'].hidden = true;
   }
 
-  // 2. 各店優惠摘要
-  const summaries = Array.isArray(report.storeSummaries) ? report.storeSummaries : [];
-  const storeTabs = ['全部', ...summaries.map((s) => s.store)];
+  // 2. 頂部可摺疊：🛒 今日買餸清單
+  renderShoppingList();
+
+  // 3. 渲染「精確特價商品卡」與「DM 原版海報畫廊」
+  renderDailyDealsFilters();
+  renderDailyDealsList();
+  renderPostersGallery(posters);
+}
+
+function renderShoppingList() {
+  const list = state.shoppingList;
+  if (!list.length) {
+    els['shopping-list-details'].hidden = true;
+    return;
+  }
+  els['shopping-list-details'].hidden = false;
+  const remaining = list.filter((x) => !x.checked).length;
+  els['shopping-list-count'].textContent = `${remaining}/${list.length}`;
+
+  els['shopping-list-body'].innerHTML = list
+    .map(
+      (entry, idx) => `
+      <div class="shopping-item-row ${entry.checked ? 'checked' : ''}">
+        <label class="shopping-item-left">
+          <input type="checkbox" data-shop-toggle="${idx}" ${entry.checked ? 'checked' : ''}>
+          <span><strong>【${escapeHtml(entry.store)}】</strong>${escapeHtml(entry.name)} <strong>${formatMop(entry.price)}</strong></span>
+        </label>
+        <button type="button" class="clear-btn" data-shop-remove="${idx}" aria-label="移除">✕</button>
+      </div>
+    `
+    )
+    .join('');
+
+  els['shopping-list-body'].querySelectorAll('[data-shop-toggle]').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      const i = Number(chk.dataset.shopToggle);
+      if (state.shoppingList[i]) {
+        state.shoppingList[i].checked = chk.checked;
+        saveShoppingList(state.shoppingList);
+        renderShoppingList();
+      }
+    });
+  });
+
+  els['shopping-list-body'].querySelectorAll('[data-shop-remove]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const i = Number(btn.dataset.shopRemove);
+      state.shoppingList.splice(i, 1);
+      saveShoppingList(state.shoppingList);
+      renderShoppingList();
+      renderDailyDealsList();
+    });
+  });
+}
+
+function renderDailyDealsFilters() {
+  const stores = Array.from(new Set(state.dailyPromoItems.map((d) => d.store).filter(Boolean)));
+  const storeTabs = ['全部', '🔥 破底價', ...stores];
+  if (!storeTabs.includes(state.selectedReportStore)) {
+    state.selectedReportStore = '全部';
+  }
+
   els['report-store-filters'].innerHTML = storeTabs
     .map(
       (s) =>
@@ -1068,30 +1170,316 @@ function renderDailyReport() {
   els['report-store-filters'].querySelectorAll('[data-report-store]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.selectedReportStore = btn.dataset.reportStore;
-      renderDailyReport();
+      renderDailyDealsFilters();
+      renderDailyDealsList();
     });
   });
 
-  const visibleSummaries =
-    state.selectedReportStore === '全部'
-      ? summaries
-      : summaries.filter((s) => s.store === state.selectedReportStore);
+  const cats = Array.from(new Set(state.dailyPromoItems.map((d) => d.category).filter(Boolean)));
+  const catTabs = ['全部', ...cats];
+  if (!catTabs.includes(state.selectedReportCategory)) {
+    state.selectedReportCategory = '全部';
+  }
 
-  els['report-summaries-list'].innerHTML = visibleSummaries
+  els['report-category-filters'].innerHTML =
+    cats.length > 1
+      ? catTabs
+          .map(
+            (c) =>
+              `<button type="button" class="pill ${c === state.selectedReportCategory ? 'active' : ''}" data-report-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`
+          )
+          .join('')
+      : '';
+
+  els['report-category-filters'].querySelectorAll('[data-report-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.selectedReportCategory = btn.dataset.reportCat;
+      renderDailyDealsFilters();
+      renderDailyDealsList();
+    });
+  });
+}
+
+function renderDailyDealsList() {
+  const q = normalizeText(state.reportSearchQuery);
+  let filtered = state.dailyPromoItems.filter((d) => {
+    if (state.selectedReportStore === '🔥 破底價' && !d.isLowerThanMaster) return false;
+    if (
+      state.selectedReportStore !== '全部' &&
+      state.selectedReportStore !== '🔥 破底價' &&
+      d.store !== state.selectedReportStore
+    ) {
+      return false;
+    }
+    if (state.selectedReportCategory !== '全部' && d.category !== state.selectedReportCategory) {
+      return false;
+    }
+    if (!q) return true;
+    return normalizeText(`${d.name} ${d.spec} ${d.store} ${d.category} ${d.promoCondition}`).includes(q);
+  });
+
+  if (state.reportSort === 'price_asc') {
+    filtered.sort((a, b) => Number(a.effectivePrice) - Number(b.effectivePrice));
+  } else if (state.reportSort === 'store') {
+    filtered.sort(
+      (a, b) =>
+        String(a.store).localeCompare(String(b.store), 'zh-Hant') ||
+        Number(a.effectivePrice) - Number(b.effectivePrice)
+    );
+  } else {
+    filtered.sort(
+      (a, b) =>
+        (b.isLowerThanMaster ? 1 : 0) - (a.isLowerThanMaster ? 1 : 0) ||
+        Number(b.savedAmount || 0) - Number(a.savedAmount || 0) ||
+        Number(a.effectivePrice) - Number(b.effectivePrice)
+    );
+  }
+
+  els['report-deals-summary'].innerHTML = `
+    <span>顯示 ${filtered.length} / ${state.dailyPromoItems.length} 件精確特價品</span>
+    <span>點商品縮圖可放大核對原版 DM</span>
+  `;
+
+  if (filtered.length === 0) {
+    els['report-deals-list'].innerHTML = `
+      <div class="empty-state">
+        <p>${state.dailyPromoItems.length === 0 ? '今日尚未拆出具體標價貨品，可切換「🖼️ DM 原版海報畫廊」查看原圖。' : '找不到符合篩選條件的特價貨品。'}</p>
+      </div>
+    `;
+    return;
+  }
+
+  els['report-deals-list'].innerHTML = filtered.map((d) => renderDealCardHtml(d)).join('');
+
+  // 綁定縮圖放大燈箱
+  els['report-deals-list'].querySelectorAll('[data-open-deal-img]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const deal = state.dailyPromoItems.find((x) => x.dealId === btn.dataset.openDealImg);
+      if (!deal) return;
+      const forcePoster = btn.dataset.forcePoster === 'true';
+      const primary = forcePoster ? deal.posterImageUrl || deal.imageUrl : deal.imageUrl || deal.posterImageUrl;
+      const alt = forcePoster ? (deal.imageUrl !== primary ? deal.imageUrl : '') : deal.posterImageUrl !== primary ? deal.posterImageUrl : '';
+      if (!primary) {
+        showToast('此商品暫無附圖');
+        return;
+      }
+      openLightbox({
+        title: `${deal.name} ${formatMop(deal.effectivePrice)}`,
+        subtitle: `${deal.store} · ${deal.spec || ''} · ${deal.promoCondition || '特價'}`,
+        primarySrc: primary,
+        altSrc: alt,
+        posterId: forcePoster ? deal.posterId : '',
+      });
+    });
+  });
+
+  // 綁定「🛒 加入買餸清單」
+  els['report-deals-list'].querySelectorAll('[data-toggle-cart]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const deal = state.dailyPromoItems.find((x) => x.dealId === btn.dataset.toggleCart);
+      if (!deal) return;
+      const existingIdx = state.shoppingList.findIndex((x) => x.dealId === deal.dealId);
+      if (existingIdx >= 0) {
+        state.shoppingList.splice(existingIdx, 1);
+        showToast(`已從買餸清單移除：${deal.name}`);
+      } else {
+        state.shoppingList.push({
+          dealId: deal.dealId,
+          store: deal.store,
+          name: deal.name,
+          price: deal.effectivePrice,
+          checked: false,
+        });
+        showToast(`已加入今日買餸清單 🛒`);
+      }
+      saveShoppingList(state.shoppingList);
+      renderShoppingList();
+      renderDailyDealsList();
+    });
+  });
+
+  // 綁定「➕ 收入物品總本／✅ 核實轉實測價」
+  els['report-deals-list'].querySelectorAll('[data-promote-deal]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const deal = state.dailyPromoItems.find((x) => x.dealId === btn.dataset.promoteDeal);
+      if (!deal) return;
+      btn.disabled = true;
+      btn.textContent = '寫入中...';
+      try {
+        const res = await promoteOnlineDealToVerified(deal.matchedItemId || '', {
+          itemName: deal.name,
+          spec: deal.spec,
+          category: deal.category,
+          onlineStore: deal.store,
+          onlinePrice: deal.effectivePrice,
+          originalPrice: deal.originalPrice,
+          promoCondition: deal.promoCondition,
+          validUntil: deal.validUntil,
+        });
+        if (Array.isArray(res?.items)) {
+          state.items = res.items;
+        } else {
+          await syncFromBackend(false);
+        }
+        renderItemsList();
+        renderMatchedItemSelect();
+        btn.textContent = '已寫入總本 ✓';
+        showToast(`✅ 已將【${deal.store}】${deal.name} ${formatMop(deal.effectivePrice)} 寫入總本`);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = deal.matchedItemId ? '✅ 核實轉實測價' : '➕ 收入物品總本';
+        showToast(`寫入失敗：${err.message}`);
+      }
+    });
+  });
+}
+
+function renderDealCardHtml(d) {
+  const inCart = state.shoppingList.some((x) => x.dealId === d.dealId);
+  const thumbHtml = d.imageUrl
+    ? `<img class="deal-thumb-img" src="${escapeHtml(d.imageUrl)}" alt="${escapeHtml(d.name)}" loading="lazy">
+       <span class="deal-zoom-hint">🔍</span>`
+    : `<div class="deal-thumb-placeholder"><span>🏷️</span><span>${escapeHtml(d.store)}</span></div>`;
+
+  const auditLine =
+    d.isLowerThanMaster && d.savedAmount > 0
+      ? `<div class="deal-audit-line">🔥 比總本【${escapeHtml(d.masterLowestStore || '原最低')} ${formatMop(d.masterLowestPrice)}】再慳 ${formatMop(d.savedAmount)}！</div>`
+      : d.matchedItemId && d.masterLowestPrice
+        ? `<div class="matrix-meta">總本實測最低：${formatMop(d.masterLowestPrice)}（${escapeHtml(d.masterLowestStore || '--')}）</div>`
+        : '';
+
+  return `
+    <article class="deal-card ${d.isLowerThanMaster ? 'lower-alert' : ''}">
+      <div class="deal-card-main">
+        <button type="button" class="deal-thumb-btn" data-open-deal-img="${escapeHtml(d.dealId)}" aria-label="放大檢視商品圖">
+          ${thumbHtml}
+        </button>
+        <div class="deal-info">
+          <div class="deal-badges">
+            <span class="store-badge">${escapeHtml(d.store)}</span>
+            <span class="tag-chip">${escapeHtml(d.category || '其他')}</span>
+            ${d.isLowerThanMaster ? '<span class="savings-pill" style="padding:2px 7px;font-size:11px;">破底價</span>' : ''}
+          </div>
+          <h3 class="item-name">${escapeHtml(d.name)}</h3>
+          <div class="item-meta">
+            ${d.spec ? `<span>${escapeHtml(d.spec)}</span>` : ''}
+            <span>${escapeHtml(d.promoCondition || '特價')}</span>
+            ${d.validUntil ? `<span>· 至 ${escapeHtml(d.validUntil)}</span>` : ''}
+          </div>
+          <div class="deal-price-line">
+            <span class="deal-price">${formatMop(d.effectivePrice)}</span>
+            ${d.originalPrice ? `<span class="deal-orig-price">原價 ${formatMop(d.originalPrice)}</span>` : ''}
+          </div>
+          ${auditLine}
+        </div>
+      </div>
+      <div class="deal-card-actions">
+        <button type="button" class="btn btn-outline deal-action-btn ${inCart ? 'in-cart' : ''}" data-toggle-cart="${escapeHtml(d.dealId)}">
+          ${inCart ? '✓ 在買餸清單' : '🛒 加入買餸'}
+        </button>
+        <button type="button" class="btn btn-primary deal-action-btn" data-promote-deal="${escapeHtml(d.dealId)}">
+          ${d.matchedItemId ? '✅ 核實轉實測價' : '➕ 收入總本'}
+        </button>
+        ${
+          d.posterImageUrl
+            ? `<button type="button" class="btn btn-secondary btn-sm" data-open-deal-img="${escapeHtml(d.dealId)}" data-force-poster="true">🖼️ 原版DM</button>`
+            : ''
+        }
+      </div>
+    </article>
+  `;
+}
+
+function renderPostersGallery(posters) {
+  if (!posters.length) {
+    els['report-posters-grid'].innerHTML =
+      '<div class="empty-state" style="grid-column:1/-1;">本期暫未抓到超市 DM 宣傳單張圖片。</div>';
+    return;
+  }
+
+  els['report-posters-grid'].innerHTML = posters
     .map(
-      (s) => `
-      <article class="store-summary-card">
-        <h4>
-          <span>🏪 ${escapeHtml(s.store)}</span>
-          ${s.sourceUrl ? `<a class="source-link" href="${escapeHtml(s.sourceUrl)}" target="_blank" rel="noopener noreferrer">查看來源 ↗</a>` : ''}
-        </h4>
-        <ul>
-          ${(s.highlights || []).map((line) => `<li>${escapeHtml(line)}</li>`).join('')}
-        </ul>
+      (p) => `
+      <article class="poster-card" data-poster-id="${escapeHtml(p.posterId)}">
+        <div class="poster-card-img-wrap">
+          <img class="poster-card-img" src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.title)}" loading="lazy">
+        </div>
+        <div class="poster-card-meta">
+          <div class="deal-badges">
+            <span class="store-badge">${escapeHtml(p.store)}</span>
+            <span class="tag-chip">已拆出 ${p.itemCount || 0} 件</span>
+          </div>
+          <div class="poster-card-title">${escapeHtml(p.title)}</div>
+        </div>
       </article>
     `
     )
     .join('');
+
+  els['report-posters-grid'].querySelectorAll('[data-poster-id]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const p = posters.find((x) => x.posterId === card.dataset.posterId);
+      if (!p) return;
+      openLightbox({
+        title: `${p.store} · ${p.title}`,
+        subtitle: `已從此海報拆出 ${p.itemCount || 0} 件精確特價品（點擊上方可放大 2x 拖曳細看）`,
+        primarySrc: p.imageUrl,
+        altSrc: '',
+        posterId: p.posterId,
+      });
+    });
+  });
+}
+
+function openLightbox({ title, subtitle, primarySrc, altSrc, posterId }) {
+  state.lightbox = {
+    primarySrc,
+    altSrc: altSrc || '',
+    showingAlt: false,
+    zoomed: false,
+  };
+  els['lightbox-title'].textContent = title || '圖片檢視';
+  els['lightbox-subtitle'].textContent = subtitle || '';
+  els['lightbox-img'].src = primarySrc;
+  els['lightbox-stage'].classList.remove('zoomed');
+  els['btn-lightbox-zoom'].textContent = '🔍 放大 2x';
+
+  if (altSrc) {
+    els['btn-lightbox-toggle-src'].hidden = false;
+    els['btn-lightbox-toggle-src'].textContent = '切換原版 DM';
+  } else {
+    els['btn-lightbox-toggle-src'].hidden = true;
+  }
+
+  // 若檢視的是 DM 原版海報，底部列出從該張海報拆出的精確商品價錢清單
+  const linkedItems = posterId
+    ? state.dailyPromoItems.filter((d) => d.posterId === posterId)
+    : [];
+  if (linkedItems.length > 0) {
+    els['lightbox-poster-items'].hidden = false;
+    els['lightbox-poster-items'].innerHTML = `
+      <div class="field-label">📋 此海報拆出的精確特價清單（${linkedItems.length} 件）</div>
+      ${linkedItems
+        .map(
+          (d) => `
+          <div class="lightbox-poster-row">
+            <span>${escapeHtml(d.name)} ${d.spec ? `<small>(${escapeHtml(d.spec)})</small>` : ''}</span>
+            <strong>${formatMop(d.effectivePrice)}</strong>
+          </div>
+        `
+        )
+        .join('')}
+    `;
+  } else {
+    els['lightbox-poster-items'].hidden = true;
+  }
+
+  els['media-lightbox'].hidden = false;
+}
+
+function closeLightbox() {
+  els['media-lightbox'].hidden = true;
+  els['lightbox-img'].src = '';
 }
 
 /* ==================== 設定與工具函式 ==================== */

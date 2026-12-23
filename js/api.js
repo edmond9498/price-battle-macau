@@ -240,23 +240,23 @@ export async function promoteOnlineDealToVerified(itemId, dealPayload) {
   const settings = loadSettings();
   if (settings.demoMode) {
     const state = getDemoState();
-    const target = state.items.find((i) => i.itemId === itemId);
-    if (!target) throw new Error('找不到對應商品');
+    const target = itemId ? state.items.find((i) => i.itemId === itemId) : null;
+    const effective = dealPayload.onlinePrice || dealPayload.effectivePrice;
     return submitPriceRecord({
-      itemId: target.itemId,
-      name: target.name,
-      spec: target.spec,
-      category: target.category,
-      totalAmount: target.totalAmount,
-      unit: target.unit,
-      store: dealPayload.onlineStore,
-      singlePrice: dealPayload.onlinePrice,
-      effectivePrice: dealPayload.onlinePrice,
-      promoCondition: dealPayload.promoCondition || '網上優惠核實',
-      inputMethod: '日報核實轉入',
-      notes: `從每日優惠日報核實轉為實測價（原有效至 ${dealPayload.validUntil || '當期'}）`,
+      itemId: target ? target.itemId : '',
+      name: target ? target.name : dealPayload.itemName || dealPayload.name,
+      spec: target ? target.spec : dealPayload.spec || '',
+      category: target ? target.category : dealPayload.category || '其他',
+      totalAmount: target ? target.totalAmount : '',
+      unit: target ? target.unit : '個',
+      store: dealPayload.onlineStore || dealPayload.store || '其他店舖',
+      singlePrice: dealPayload.originalPrice || effective,
+      effectivePrice: effective,
+      promoCondition: dealPayload.promoCondition || '日報特價收入',
+      inputMethod: target ? '日報核實轉入' : '日報收入總本',
+      notes: `從每日優惠日報加入（原有效至 ${dealPayload.validUntil || '當期'}）`,
     });
   }
 
-  return callGas('promote_online_deal', { itemId, deal: dealPayload });
+  return callGas('promote_online_deal', { itemId: itemId || '', deal: dealPayload });
 }
