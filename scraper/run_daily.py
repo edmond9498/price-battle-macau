@@ -164,7 +164,7 @@ def run_live() -> None:
     reset_daily_media_dir(PROJECT_ROOT)
 
     LOGGER.info("3/5 正在深度抓取澳門超市、本地連鎖、藥房與消委會促銷頁面及 DM 原版海報...")
-    scraped_bundle = collect_all_sources(max_posters=10)
+    scraped_bundle = collect_all_sources(max_posters=6)
     LOGGER.info(
         "抓取完成：%d 個文字頁、%d 張高畫質 DM 海報、%d 張商品卡片、%d 個來源略過",
         len(scraped_bundle["pages"]),

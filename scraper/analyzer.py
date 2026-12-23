@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import logging
 import re
@@ -86,16 +88,9 @@ def _find_master_match(name: str, spec: str, candidate_id: str, master_items: Li
     return best if best_score >= 48 else None
 
 
-def _call_gemini_json(parts: List[Dict[str, Any]], api_key: str, timeout: int = 120) -> Dict[str, Any]:
+def _call_gemini_json(parts: List[Dict[str, Any]], api_key: str, timeout: int = 60) -> Dict[str, Any]:
     import requests
 
-    payload = {
-        "contents": [{"parts": parts}],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-        },
-    }
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": api_key,
@@ -103,8 +98,25 @@ def _call_gemini_json(parts: List[Dict[str, Any]], api_key: str, timeout: int = 
 
     errors: List[str] = []
     for model in GEMINI_MODELS:
+        gen_cfg: Dict[str, Any] = {
+            "temperature": 0.1,
+            "responseMimeType": "application/json",
+        }
+        # gemini-3.8-flash 支援 low thinking，大幅加速海報 JSON 拆解避免超時
+        if "3.8" in model or "latest" in model:
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "low"}
+
+        payload = {
+            "contents": [{"parts": parts}],
+            "generationConfig": gen_cfg,
+        }
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        resp = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        try:
+            resp = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        except Exception as req_exc:
+            errors.append(f"{model}: {req_exc}")
+            continue
+
         if resp.status_code == 200:
             data = resp.json()
             candidates = data.get("candidates") or []
@@ -501,49 +513,87 @@ def analyze_promos_with_gemini(
     all_store_offers: List[Dict[str, Any]] = []
     crop_counter = 1
 
-    # 1. 逐張處理原版 DM 海報圖
+    # 1. 先將每張 DM 海報壓縮存檔，再以 3 執行緒並行送壓縮 JPEG 給 Gemini 拆解
+    prepared_posters: List[Dict[str, Any]] = []
     for poster in scraped_bundle.get("posters") or []:
-        saved = save_poster_image(poster["raw_bytes"], poster["posterId"], project_root)
+        saved = save_poster_image(poster["raw_bytes"], poster["posterId"], project_root, max_width=1280, quality=80)
         if not saved:
             continue
+        with open(saved["abs_path"], "rb") as f:
+            compact_b64 = base64.b64encode(f.read()).decode("ascii")
+        prepared_posters.append(
+            {
+                "poster": {
+                    **poster,
+                    "mime_type": "image/jpeg",
+                    "data_base64": compact_b64,
+                },
+                "saved": saved,
+            }
+        )
+
+    def _process_one(entry: Dict[str, Any]) -> Dict[str, Any]:
+        p = entry["poster"]
+        saved = entry["saved"]
+        LOGGER.info("  -> 正在解析海報 %s（%s，%.1f KB）...", p["posterId"], p["store"], saved["size_kb"])
+        extracted = _extract_from_single_poster(p, master_items, api_key, today_str)
+        LOGGER.info(
+            "  <- 完成 %s：拆出 %d 件特價品",
+            p["posterId"],
+            len(extracted.get("promoItems") or []),
+        )
+        return {"entry": entry, "extracted": extracted}
+
+    poster_results: List[Dict[str, Any]] = []
+    if prepared_posters:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = {pool.submit(_process_one, entry): entry for entry in prepared_posters}
+            for fut in as_completed(futures):
+                entry = futures[fut]
+                p = entry["poster"]
+                try:
+                    poster_results.append(fut.result())
+                except Exception as exc:
+                    LOGGER.warning("Poster vision extraction failed for %s: %s", p["posterId"], exc)
+                    poster_results.append({"entry": entry, "extracted": {}})
+
+    # 依 posterId 穩定排序後再做 Pillow 裁切
+    poster_results.sort(key=lambda r: r["entry"]["poster"]["posterId"])
+    for res in poster_results:
+        poster = res["entry"]["poster"]
+        saved = res["entry"]["saved"]
+        extracted = res["extracted"] or {}
         poster_meta = {
             "posterId": poster["posterId"],
             "store": poster["store"],
-            "title": poster["title"],
+            "title": str(extracted.get("posterTitle") or poster["title"]).strip(),
             "imageUrl": saved["rel_url"],
         }
 
-        try:
-            extracted = _extract_from_single_poster(poster, master_items, api_key, today_str)
-            if extracted.get("posterTitle"):
-                poster_meta["title"] = str(extracted["posterTitle"]).strip()
+        for item in extracted.get("promoItems") or []:
+            if not isinstance(item, dict):
+                continue
+            cropped_url = crop_item_from_poster(
+                saved["abs_path"],
+                item.get("bbox"),
+                f"crop-{crop_counter:03d}",
+                project_root,
+            )
+            if cropped_url:
+                crop_counter += 1
+            all_raw_items.append(
+                {
+                    **item,
+                    "store": poster["store"],
+                    "posterId": poster["posterId"],
+                    "posterImageUrl": saved["rel_url"],
+                    "imageUrl": cropped_url or saved["rel_url"],
+                }
+            )
 
-            for item in extracted.get("promoItems") or []:
-                if not isinstance(item, dict):
-                    continue
-                cropped_url = crop_item_from_poster(
-                    saved["abs_path"],
-                    item.get("bbox"),
-                    f"crop-{crop_counter:03d}",
-                    project_root,
-                )
-                if cropped_url:
-                    crop_counter += 1
-                all_raw_items.append(
-                    {
-                        **item,
-                        "store": poster["store"],
-                        "posterId": poster["posterId"],
-                        "posterImageUrl": saved["rel_url"],
-                        "imageUrl": cropped_url or saved["rel_url"],
-                    }
-                )
-
-            for offer in extracted.get("storeWideOffers") or []:
-                if isinstance(offer, dict):
-                    all_store_offers.append({"store": poster["store"], **offer})
-        except Exception as exc:
-            LOGGER.warning("Poster vision extraction failed for %s: %s", poster["posterId"], exc)
+        for offer in extracted.get("storeWideOffers") or []:
+            if isinstance(offer, dict):
+                all_store_offers.append({"store": poster["store"], **offer})
 
         posters_meta.append(poster_meta)
 
