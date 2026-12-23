@@ -6,6 +6,9 @@ on:
     - cron: '0 0 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   scrape-and-audit:
     runs-on: ubuntu-latest
@@ -28,9 +31,21 @@ jobs:
       - name: 安裝 Playwright 無頭瀏覽器 (Chromium)
         run: playwright install chromium --with-deps
 
-      - name: 抓取澳門各店優惠並核對 Google Sheets 總本
+      - name: 深度抓取澳門各店精確特價、裁切圖片並寫入 Google Sheets
         env:
           GAS_WEBAPP_URL: ${{ secrets.GAS_WEBAPP_URL }}
           AUTOMATION_SECRET: ${{ secrets.AUTOMATION_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python scraper/run_daily.py
+
+      - name: 提交當期壓縮 DM 海報與單品縮圖至 GitHub Pages (HTTPS 防破圖)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A data/daily-media
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(daily-media): update latest Macau promo images [skip ci]"
+            git push
+          else
+            echo "No media changes to commit."
+          fi
