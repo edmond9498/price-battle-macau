@@ -17,10 +17,10 @@ LOGGER = logging.getLogger(__name__)
 MACAU_TZ = timezone(timedelta(hours=8))
 
 VALID_CATEGORIES = ["飲品乳製", "糧油麵食", "零食餅乾", "凍肉急凍", "藥房護理", "家居清潔", "其他"]
-GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"]
+GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"]
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
-RETRY_BACKOFF_SECONDS = (12, 25, 45)
-INTER_REQUEST_COOLDOWN_SECONDS = 5
+ROUND_BACKOFF_SECONDS = (6, 15)
+INTER_REQUEST_COOLDOWN_SECONDS = 3
 
 
 def _to_float(value: Any) -> float:
@@ -91,44 +91,45 @@ def _find_master_match(name: str, spec: str, candidate_id: str, master_items: Li
     return best if best_score >= 48 else None
 
 
-def _call_gemini_json(parts: List[Dict[str, Any]], api_key: str, timeout: int = 75) -> Dict[str, Any]:
+def _call_gemini_json(
+    parts: List[Dict[str, Any]],
+    api_key: str,
+    timeout: int = 45,
+    models: List[str] | None = None,
+) -> Dict[str, Any]:
     import requests
 
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": api_key,
     }
-
+    model_order = models or GEMINI_MODELS
     errors: List[str] = []
-    for model in GEMINI_MODELS:
-        gen_cfg: Dict[str, Any] = {
-            "temperature": 0.1,
-            "maxOutputTokens": 16384,
-            "responseMimeType": "application/json",
-        }
-        # gemini-3.8-flash 支援 low thinking，大幅加速海報 JSON 拆解避免超時
-        if "3.8" in model or "latest" in model:
-            gen_cfg["thinkingConfig"] = {"thinkingLevel": "low"}
+    max_rounds = len(ROUND_BACKOFF_SECONDS) + 1
 
-        payload = {
-            "contents": [{"parts": parts}],
-            "generationConfig": gen_cfg,
-        }
-        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    # 橫向輪詢各模型（Round-Robin）：單一模型 503/逾時立刻切換下一個模型，絕不原地卡死數分鐘
+    for round_idx in range(max_rounds):
+        for model in model_order:
+            gen_cfg: Dict[str, Any] = {
+                "temperature": 0.1,
+                "maxOutputTokens": 16384,
+                "responseMimeType": "application/json",
+            }
+            if "3.8" in model or "latest" in model:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "low"}
 
-        max_attempts = len(RETRY_BACKOFF_SECONDS) + 1
-        for attempt in range(max_attempts):
+            payload = {
+                "contents": [{"parts": parts}],
+                "generationConfig": gen_cfg,
+            }
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
             try:
                 resp = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
             except Exception as req_exc:
-                err_msg = f"{model} (attempt {attempt + 1}): {req_exc}"
-                errors.append(err_msg)
-                if attempt < len(RETRY_BACKOFF_SECONDS):
-                    wait_s = RETRY_BACKOFF_SECONDS[attempt]
-                    LOGGER.warning("  .. %s 連線逾時/錯誤，%ds 後自動重試...", model, wait_s)
-                    time.sleep(wait_s)
-                    continue
-                break
+                errors.append(f"{model} (r{round_idx + 1}): {req_exc}")
+                LOGGER.warning("  .. %s 連線逾時，立即切換備援模型...", model)
+                continue
 
             if resp.status_code == 200:
                 try:
@@ -144,24 +145,20 @@ def _call_gemini_json(parts: List[Dict[str, Any]], api_key: str, timeout: int = 
                         text = non_thought_texts[-1] if non_thought_texts else ""
                         if text:
                             return json.loads(_strip_json_fences(text))
-                    errors.append(f"{model} (attempt {attempt + 1}): empty candidate response")
+                    errors.append(f"{model} (r{round_idx + 1}): empty candidate response")
                 except Exception as parse_exc:
-                    errors.append(f"{model} (attempt {attempt + 1}): JSON parse error ({parse_exc})")
-                if attempt < len(RETRY_BACKOFF_SECONDS):
-                    wait_s = RETRY_BACKOFF_SECONDS[attempt]
-                    LOGGER.warning("  .. %s 回傳內容不完整，%ds 後重試...", model, wait_s)
-                    time.sleep(wait_s)
-                    continue
-                break
-
-            errors.append(f"{model} HTTP {resp.status_code} (attempt {attempt + 1}): {resp.text[:180]}")
-            if resp.status_code in RETRYABLE_STATUS_CODES and attempt < len(RETRY_BACKOFF_SECONDS):
-                retry_after = _to_float(resp.headers.get("Retry-After"))
-                wait_s = int(min(60, max(RETRY_BACKOFF_SECONDS[attempt], retry_after)))
-                LOGGER.warning("  .. %s 遇暫時性 HTTP %d，等待 %ds 後重試...", model, resp.status_code, wait_s)
-                time.sleep(wait_s)
+                    errors.append(f"{model} (r{round_idx + 1}): JSON parse error ({parse_exc})")
                 continue
-            break
+
+            errors.append(f"{model} HTTP {resp.status_code} (r{round_idx + 1}): {resp.text[:160]}")
+            if resp.status_code in RETRYABLE_STATUS_CODES:
+                LOGGER.warning("  .. %s 回傳 HTTP %d，立即切換備援模型...", model, resp.status_code)
+                continue
+
+        if round_idx < len(ROUND_BACKOFF_SECONDS):
+            wait_s = ROUND_BACKOFF_SECONDS[round_idx]
+            LOGGER.warning("  .. 本輪模型皆繁忙，等待 %ds 後進入第 %d 輪重試...", wait_s, round_idx + 2)
+            time.sleep(wait_s)
 
     raise RuntimeError(f"Gemini 解析失敗：{' | '.join(errors)}")
 
@@ -171,6 +168,7 @@ def _extract_from_single_poster(
     master_items: List[Dict[str, Any]],
     api_key: str,
     today_str: str,
+    models: List[str] | None = None,
 ) -> Dict[str, Any]:
     """對單張 DM 海報做詳盡視覺拆解，逐件列出所有清楚標價的貨品與 0..1000 裁切座標"""
     prompt = "\n".join(
@@ -217,7 +215,7 @@ def _extract_from_single_poster(
             }
         },
     ]
-    return _call_gemini_json(parts, api_key)
+    return _call_gemini_json(parts, api_key, timeout=45, models=models)
 
 
 def _extract_from_pages_and_cards(
@@ -577,6 +575,17 @@ def analyze_promos_with_gemini(
         )
         try:
             extracted = _extract_from_single_poster(p, master_items, api_key, today_str)
+            # 若大型海報（>250KB）首次回傳 0 件，讓 gemini-3.8-flash 補做一次覆核以防漏抓
+            if len(extracted.get("promoItems") or []) == 0 and saved["size_kb"] >= 250:
+                LOGGER.info("  .. %s 首次拆出 0 件，改由 gemini-3.8-flash 補做覆核...", p["posterId"])
+                try:
+                    retry_ext = _extract_from_single_poster(
+                        p, master_items, api_key, today_str, models=["gemini-3.8-flash"]
+                    )
+                    if len(retry_ext.get("promoItems") or []) > 0:
+                        extracted = retry_ext
+                except Exception as retry_exc:
+                    LOGGER.warning("  .. 覆核略過 (%s): %s", p["posterId"], retry_exc)
             LOGGER.info(
                 "  <- 完成 %s：拆出 %d 件特價品（標題：%s）",
                 p["posterId"],
