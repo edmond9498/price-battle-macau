@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import base64
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import logging
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
@@ -17,7 +17,10 @@ LOGGER = logging.getLogger(__name__)
 MACAU_TZ = timezone(timedelta(hours=8))
 
 VALID_CATEGORIES = ["飲品乳製", "糧油麵食", "零食餅乾", "凍肉急凍", "藥房護理", "家居清潔", "其他"]
-GEMINI_MODELS = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"]
+GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"]
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+RETRY_BACKOFF_SECONDS = (12, 25, 45)
+INTER_REQUEST_COOLDOWN_SECONDS = 5
 
 
 def _to_float(value: Any) -> float:
@@ -88,7 +91,7 @@ def _find_master_match(name: str, spec: str, candidate_id: str, master_items: Li
     return best if best_score >= 48 else None
 
 
-def _call_gemini_json(parts: List[Dict[str, Any]], api_key: str, timeout: int = 60) -> Dict[str, Any]:
+def _call_gemini_json(parts: List[Dict[str, Any]], api_key: str, timeout: int = 75) -> Dict[str, Any]:
     import requests
 
     headers = {
@@ -100,6 +103,7 @@ def _call_gemini_json(parts: List[Dict[str, Any]], api_key: str, timeout: int = 
     for model in GEMINI_MODELS:
         gen_cfg: Dict[str, Any] = {
             "temperature": 0.1,
+            "maxOutputTokens": 16384,
             "responseMimeType": "application/json",
         }
         # gemini-3.8-flash 支援 low thinking，大幅加速海報 JSON 拆解避免超時
@@ -111,28 +115,53 @@ def _call_gemini_json(parts: List[Dict[str, Any]], api_key: str, timeout: int = 
             "generationConfig": gen_cfg,
         }
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        try:
-            resp = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
-        except Exception as req_exc:
-            errors.append(f"{model}: {req_exc}")
-            continue
 
-        if resp.status_code == 200:
-            data = resp.json()
-            candidates = data.get("candidates") or []
-            if candidates:
-                resp_parts = candidates[0].get("content", {}).get("parts") or []
-                non_thought_texts = [
-                    p.get("text", "")
-                    for p in resp_parts
-                    if isinstance(p, dict) and not p.get("thought") and p.get("text")
-                ]
-                text = non_thought_texts[-1] if non_thought_texts else ""
-                if text:
-                    return json.loads(_strip_json_fences(text))
-            errors.append(f"{model}: empty candidate response")
-        else:
-            errors.append(f"{model} HTTP {resp.status_code}: {resp.text[:220]}")
+        max_attempts = len(RETRY_BACKOFF_SECONDS) + 1
+        for attempt in range(max_attempts):
+            try:
+                resp = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
+            except Exception as req_exc:
+                err_msg = f"{model} (attempt {attempt + 1}): {req_exc}"
+                errors.append(err_msg)
+                if attempt < len(RETRY_BACKOFF_SECONDS):
+                    wait_s = RETRY_BACKOFF_SECONDS[attempt]
+                    LOGGER.warning("  .. %s 連線逾時/錯誤，%ds 後自動重試...", model, wait_s)
+                    time.sleep(wait_s)
+                    continue
+                break
+
+            if resp.status_code == 200:
+                try:
+                    data = resp.json()
+                    candidates = data.get("candidates") or []
+                    if candidates:
+                        resp_parts = candidates[0].get("content", {}).get("parts") or []
+                        non_thought_texts = [
+                            p.get("text", "")
+                            for p in resp_parts
+                            if isinstance(p, dict) and not p.get("thought") and p.get("text")
+                        ]
+                        text = non_thought_texts[-1] if non_thought_texts else ""
+                        if text:
+                            return json.loads(_strip_json_fences(text))
+                    errors.append(f"{model} (attempt {attempt + 1}): empty candidate response")
+                except Exception as parse_exc:
+                    errors.append(f"{model} (attempt {attempt + 1}): JSON parse error ({parse_exc})")
+                if attempt < len(RETRY_BACKOFF_SECONDS):
+                    wait_s = RETRY_BACKOFF_SECONDS[attempt]
+                    LOGGER.warning("  .. %s 回傳內容不完整，%ds 後重試...", model, wait_s)
+                    time.sleep(wait_s)
+                    continue
+                break
+
+            errors.append(f"{model} HTTP {resp.status_code} (attempt {attempt + 1}): {resp.text[:180]}")
+            if resp.status_code in RETRYABLE_STATUS_CODES and attempt < len(RETRY_BACKOFF_SECONDS):
+                retry_after = _to_float(resp.headers.get("Retry-After"))
+                wait_s = int(min(60, max(RETRY_BACKOFF_SECONDS[attempt], retry_after)))
+                LOGGER.warning("  .. %s 遇暫時性 HTTP %d，等待 %ds 後重試...", model, resp.status_code, wait_s)
+                time.sleep(wait_s)
+                continue
+            break
 
     raise RuntimeError(f"Gemini 解析失敗：{' | '.join(errors)}")
 
@@ -513,7 +542,7 @@ def analyze_promos_with_gemini(
     all_store_offers: List[Dict[str, Any]] = []
     crop_counter = 1
 
-    # 1. 先將每張 DM 海報壓縮存檔，再以 3 執行緒並行送壓縮 JPEG 給 Gemini 拆解
+    # 1. 先將每張 DM 海報壓縮存檔，再逐張排隊＋冷卻間隔送給 Gemini，避開免費層併發 429/503 限流
     prepared_posters: List[Dict[str, Any]] = []
     for poster in scraped_bundle.get("posters") or []:
         saved = save_poster_image(poster["raw_bytes"], poster["posterId"], project_root, max_width=1280, quality=80)
@@ -532,30 +561,36 @@ def analyze_promos_with_gemini(
             }
         )
 
-    def _process_one(entry: Dict[str, Any]) -> Dict[str, Any]:
+    poster_results: List[Dict[str, Any]] = []
+    for idx, entry in enumerate(prepared_posters):
+        if idx > 0:
+            time.sleep(INTER_REQUEST_COOLDOWN_SECONDS)
         p = entry["poster"]
         saved = entry["saved"]
-        LOGGER.info("  -> 正在解析海報 %s（%s，%.1f KB）...", p["posterId"], p["store"], saved["size_kb"])
-        extracted = _extract_from_single_poster(p, master_items, api_key, today_str)
         LOGGER.info(
-            "  <- 完成 %s：拆出 %d 件特價品",
+            "  -> [%d/%d] 正在解析海報 %s（%s，%.1f KB）...",
+            idx + 1,
+            len(prepared_posters),
             p["posterId"],
-            len(extracted.get("promoItems") or []),
+            p["store"],
+            saved["size_kb"],
         )
-        return {"entry": entry, "extracted": extracted}
+        try:
+            extracted = _extract_from_single_poster(p, master_items, api_key, today_str)
+            LOGGER.info(
+                "  <- 完成 %s：拆出 %d 件特價品（標題：%s）",
+                p["posterId"],
+                len(extracted.get("promoItems") or []),
+                extracted.get("posterTitle") or p["title"],
+            )
+            poster_results.append({"entry": entry, "extracted": extracted})
+        except Exception as exc:
+            LOGGER.warning("Poster vision extraction failed for %s: %s", p["posterId"], exc)
+            poster_results.append({"entry": entry, "extracted": {}})
 
-    poster_results: List[Dict[str, Any]] = []
+    # 最後文字／商品卡解析前也略作冷卻
     if prepared_posters:
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            futures = {pool.submit(_process_one, entry): entry for entry in prepared_posters}
-            for fut in as_completed(futures):
-                entry = futures[fut]
-                p = entry["poster"]
-                try:
-                    poster_results.append(fut.result())
-                except Exception as exc:
-                    LOGGER.warning("Poster vision extraction failed for %s: %s", p["posterId"], exc)
-                    poster_results.append({"entry": entry, "extracted": {}})
+        time.sleep(INTER_REQUEST_COOLDOWN_SECONDS)
 
     # 依 posterId 穩定排序後再做 Pillow 裁切
     poster_results.sort(key=lambda r: r["entry"]["poster"]["posterId"])
