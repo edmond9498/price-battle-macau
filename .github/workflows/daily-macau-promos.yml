@@ -12,7 +12,7 @@ permissions:
 jobs:
   scrape-and-audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: 檢出倉庫程式碼
