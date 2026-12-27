@@ -23,8 +23,9 @@ import {
   normalizeText,
   parseSpecSummary,
 } from './price-utils.js';
-import { compressLabelImage } from './image-utils.js';
+import { compressLabelImage, compressReceiptImage } from './image-utils.js';
 import {
+  analyzeReceiptImage,
   analyzeShelfLabel,
   clearAuthSession,
   fetchBootstrap,
@@ -33,6 +34,7 @@ import {
   loginWithGoogleIdToken,
   promoteOnlineDealToVerified,
   submitPriceRecord,
+  submitPriceRecordsBatch,
   toggleFavoriteItem,
 } from './api.js';
 import { renderGoogleSignInButton, signOutGoogle } from './auth.js';
@@ -47,6 +49,9 @@ const state = {
   activeCategory: '全部',
   currentStore: getCurrentStore(),
   activePromoType: 'single',
+  recordMode: 'receipt',
+  batchQueue: [],
+  receiptTotalPaid: null,
   reportView: 'deals',
   reportSearchQuery: '',
   reportSort: 'audit',
@@ -96,6 +101,24 @@ function cacheElements() {
     'store-selector-groups',
     'custom-store-wrap',
     'custom-store-input',
+    'btn-mode-receipt',
+    'btn-mode-batch',
+    'btn-mode-single',
+    'record-receipt-panel',
+    'record-batch-panel',
+    'record-single-panel',
+    'input-receipt-camera',
+    'input-receipt-gallery',
+    'receipt-progress-box',
+    'input-batch-labels',
+    'batch-progress-box',
+    'batch-review-panel',
+    'btn-batch-toggle-all',
+    'btn-batch-clear',
+    'batch-audit-banner',
+    'batch-notes-input',
+    'batch-items-list',
+    'btn-submit-batch',
     'input-camera',
     'input-gallery',
     'ocr-preview-wrap',
@@ -352,7 +375,34 @@ function bindEvents() {
     updateLiveVerdict();
   });
 
-  // 拍照 / 相簿辨識
+  // 三合一報價模式切換（小票拆解 / 批量多圖 / 單件手動）
+  document.querySelectorAll('[data-record-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => switchRecordMode(btn.dataset.recordMode));
+  });
+
+  // 購物小票拆解（拍照或相簿多選）
+  els['input-receipt-camera'].addEventListener('change', handleReceiptPhotosSelected);
+  els['input-receipt-gallery'].addEventListener('change', handleReceiptPhotosSelected);
+
+  // 相簿批量多選貨架價錢牌
+  els['input-batch-labels'].addEventListener('change', handleBatchLabelsSelected);
+
+  // 批量核對清單控制
+  els['btn-batch-toggle-all'].addEventListener('click', () => {
+    const anyUnchecked = state.batchQueue.some((row) => !row.selected);
+    state.batchQueue.forEach((row) => (row.selected = anyUnchecked));
+    renderBatchQueue();
+  });
+  els['btn-batch-clear'].addEventListener('click', () => {
+    state.batchQueue = [];
+    state.receiptTotalPaid = null;
+    els['batch-notes-input'].value = '';
+    renderBatchQueue();
+    showToast('已清空批量核對清單');
+  });
+  els['btn-submit-batch'].addEventListener('click', handleSubmitBatchQueue);
+
+  // 拍照 / 相簿辨識（單件模式）
   els['input-camera'].addEventListener('change', handleLabelPhotoSelected);
   els['input-gallery'].addEventListener('change', handleLabelPhotoSelected);
 
@@ -489,6 +539,7 @@ function bindEvents() {
     const item = state.items.find((i) => i.itemId === state.modalItemId);
     els['item-modal'].hidden = true;
     if (item) {
+      switchRecordMode('single');
       prefillRecordFormForItem(item);
       switchTab('record');
     }
@@ -649,6 +700,7 @@ function renderItemsList() {
     const btn = document.getElementById('btn-empty-add');
     if (btn) {
       btn.addEventListener('click', () => {
+        switchRecordMode('single');
         resetPriceForm();
         if (state.searchQuery) els['form-name'].value = state.searchQuery;
         switchTab('record');
@@ -811,7 +863,320 @@ function openItemDetailModal(itemId) {
   els['item-modal'].hidden = false;
 }
 
-/* ==================== 分頁 2：拍照與手動報價 ==================== */
+/* ==================== 分頁 2：小票拆解、批量多圖與單件報價 ==================== */
+
+function switchRecordMode(mode) {
+  state.recordMode = mode;
+  els['btn-mode-receipt'].classList.toggle('active', mode === 'receipt');
+  els['btn-mode-batch'].classList.toggle('active', mode === 'batch');
+  els['btn-mode-single'].classList.toggle('active', mode === 'single');
+  els['record-receipt-panel'].hidden = mode !== 'receipt';
+  els['record-batch-panel'].hidden = mode !== 'batch';
+  els['record-single-panel'].hidden = mode !== 'single';
+  els['batch-review-panel'].hidden = mode === 'single' || state.batchQueue.length === 0;
+}
+
+function buildItemsSummaryForOcr() {
+  return state.items.slice(0, 120).map((i) => ({
+    id: i.itemId,
+    name: i.name,
+    spec: i.spec,
+  }));
+}
+
+async function handleReceiptPhotosSelected(event) {
+  const files = Array.from(event.target.files || []);
+  event.target.value = '';
+  if (!files.length) return;
+
+  els['receipt-progress-box'].hidden = false;
+  let totalAdded = 0;
+  let detectedPaidSum = 0;
+  let hasPaidTotal = false;
+
+  for (let i = 0; i < files.length; i++) {
+    els['receipt-progress-box'].textContent = `⏳ 正在高解析壓縮並拆解第 ${i + 1} / ${files.length} 張購物小票（自動扣除單品促銷與多件滿減）...`;
+    try {
+      const compressed = await compressReceiptImage(files[i]);
+      const res = await analyzeReceiptImage({
+        base64: compressed.base64,
+        mimeType: compressed.mimeType,
+        defaultStore: state.currentStore,
+        itemsSummary: buildItemsSummaryForOcr(),
+      });
+
+      // 自動套用小票上識別到的澳門超市店舖與分店
+      if (res?.store && ALL_STORES.includes(res.store)) {
+        state.currentStore = res.store;
+        setCurrentStore(res.store);
+        renderStoreSelector();
+      }
+      if (res?.branch && !els['batch-notes-input'].value.trim()) {
+        els['batch-notes-input'].value = `${res.branch}分店小票${res.receiptDate ? ` (${res.receiptDate})` : ''}`;
+      }
+      if (Number.isFinite(Number(res?.receiptTotalPaid)) && Number(res.receiptTotalPaid) > 0) {
+        detectedPaidSum += Number(res.receiptTotalPaid);
+        hasPaidTotal = true;
+      }
+
+      const parsedItems = Array.isArray(res?.items) ? res.items : [];
+      parsedItems.forEach((p) => {
+        const eff = Number(p.effectivePrice);
+        if (!p.name || !Number.isFinite(eff) || eff <= 0) return;
+        let matchedId = p.matchedItemId || '';
+        if (!matchedId) {
+          const fuzzy = findBestMatchingItem(p.name, p.specText, state.items);
+          if (fuzzy) matchedId = fuzzy.itemId;
+        }
+        const specParsed = !p.totalAmount && p.specText ? parseSpecSummary(p.specText) : null;
+        state.batchQueue.push({
+          uid: `b-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          selected: true,
+          itemId: matchedId,
+          name: p.name || '',
+          spec: p.specText || '',
+          totalAmount: p.totalAmount || specParsed?.totalAmount || '',
+          unit: p.unit || specParsed?.unit || '個',
+          category: ITEM_CATEGORIES.includes(p.category) ? p.category : '其他',
+          qty: Math.max(1, parseInt(p.qty, 10) || 1),
+          singlePrice: Number(p.singlePrice) || eff,
+          effectivePrice: eff,
+          promoCondition: p.promoCondition || '單件價',
+          inputMethod: '小票批量匯入',
+        });
+        totalAdded++;
+      });
+    } catch (err) {
+      showToast(`第 ${i + 1} 張小票拆解失敗：${err.message}`);
+    }
+  }
+
+  if (hasPaidTotal) {
+    state.receiptTotalPaid = Math.round(detectedPaidSum * 100) / 100;
+  }
+  els['receipt-progress-box'].textContent =
+    totalAdded > 0
+      ? `✅ 已成功從小票拆出 ${totalAdded} 件貨品！請核對下方金額後一鍵寫入。`
+      : '⚠️ 未能從圖片讀出有效商品列，請確認小票字體清晰後重試。';
+  renderBatchQueue();
+  if (totalAdded > 0) showToast(`已從小票拆出 ${totalAdded} 件商品！`);
+}
+
+async function handleBatchLabelsSelected(event) {
+  const files = Array.from(event.target.files || []);
+  event.target.value = '';
+  if (!files.length) return;
+
+  els['batch-progress-box'].hidden = false;
+  state.receiptTotalPaid = null;
+  let totalAdded = 0;
+
+  for (let i = 0; i < files.length; i++) {
+    els['batch-progress-box'].textContent = `⏳ 正在批量辨識第 ${i + 1} / ${files.length} 張貨架價錢牌...`;
+    try {
+      const compressed = await compressLabelImage(files[i]);
+      const p = await analyzeShelfLabel({
+        base64: compressed.base64,
+        mimeType: compressed.mimeType,
+        currentStore: state.currentStore,
+        itemsSummary: buildItemsSummaryForOcr(),
+      });
+      const eff = Number(p?.effectivePrice || p?.singlePrice);
+      if (p?.name && Number.isFinite(eff) && eff > 0) {
+        let matchedId = p.matchedItemId || '';
+        if (!matchedId) {
+          const fuzzy = findBestMatchingItem(p.name, p.specText, state.items);
+          if (fuzzy) matchedId = fuzzy.itemId;
+        }
+        const specParsed = !p.totalAmount && p.specText ? parseSpecSummary(p.specText) : null;
+        state.batchQueue.push({
+          uid: `b-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          selected: true,
+          itemId: matchedId,
+          name: p.name,
+          spec: p.specText || '',
+          totalAmount: p.totalAmount || specParsed?.totalAmount || '',
+          unit: p.unit || specParsed?.unit || '個',
+          category: ITEM_CATEGORIES.includes(p.category) ? p.category : '其他',
+          qty: 1,
+          singlePrice: Number(p.singlePrice) || eff,
+          effectivePrice: eff,
+          promoCondition: p.promoCondition || '單件價',
+          inputMethod: '批量拍照辨識',
+        });
+        totalAdded++;
+        renderBatchQueue();
+      }
+    } catch (err) {
+      showToast(`第 ${i + 1} 張價錢牌辨識失敗：${err.message}`);
+    }
+  }
+
+  els['batch-progress-box'].textContent =
+    totalAdded > 0
+      ? `✅ 批量辨識完成！成功加入 ${totalAdded} / ${files.length} 件貨品至下方核對清單。`
+      : '⚠️ 批量辨識未讀取到有效價格，請確認照片清晰。';
+  renderBatchQueue();
+}
+
+function renderBatchQueue() {
+  const showPanel = state.recordMode !== 'single' && state.batchQueue.length > 0;
+  els['batch-review-panel'].hidden = !showPanel;
+  if (!showPanel) return;
+
+  const checkedRows = state.batchQueue.filter((r) => r.selected);
+  els['btn-submit-batch'].textContent = `💾 一鍵批次寫入 Google Sheets（${checkedRows.length} 件 · ${state.currentStore}）`;
+  els['btn-submit-batch'].disabled = checkedRows.length === 0;
+
+  // 小票金額自動對帳橫幅
+  if (state.receiptTotalPaid && state.receiptTotalPaid > 0) {
+    const computedSum =
+      Math.round(
+        checkedRows.reduce((acc, r) => acc + Number(r.effectivePrice || 0) * Math.max(1, Number(r.qty || 1)), 0) * 100
+      ) / 100;
+    const diff = Math.round((computedSum - state.receiptTotalPaid) * 100) / 100;
+    const isMatch = Math.abs(diff) <= 0.25;
+    els['batch-audit-banner'].hidden = false;
+    els['batch-audit-banner'].className = `batch-audit-banner ${isMatch ? 'ok' : 'warn'}`;
+    els['batch-audit-banner'].textContent = isMatch
+      ? `✅ 小票金額對帳吻合！已勾選 ${checkedRows.length} 項折後總計 ${formatMop(computedSum)} ＝ 小票實付 ${formatMop(state.receiptTotalPaid)}`
+      : `⚠️ 折後小計 ${formatMop(computedSum)} vs 小票實付 ${formatMop(state.receiptTotalPaid)}（差額 ${formatMop(Math.abs(diff))}，可檢查數量或取消勾選非格價項）`;
+  } else {
+    els['batch-audit-banner'].hidden = true;
+  }
+
+  const masterOptionsHtml = state.items
+    .map(
+      (i) =>
+        `<option value="${escapeHtml(i.itemId)}">${escapeHtml(i.name)}${i.spec ? ` (${escapeHtml(i.spec)})` : ''} — 最低 ${formatMop(i.lowestPrice)}</option>`
+    )
+    .join('');
+
+  els['batch-items-list'].innerHTML = state.batchQueue
+    .map((row, idx) => {
+      const matched = row.itemId ? state.items.find((i) => i.itemId === row.itemId) : null;
+      const verdict = evaluatePriceVerdict(row.effectivePrice, matched, state.currentStore);
+      const verdictPill = verdict
+        ? `<span class="mini-verdict ${verdict.level}">${escapeHtml(verdict.badgeText.split('！')[0])}</span>`
+        : '';
+
+      return `
+        <div class="batch-item-card ${row.selected ? '' : 'unchecked'}" data-batch-idx="${idx}">
+          <div class="batch-item-head">
+            <label class="batch-item-check">
+              <input type="checkbox" data-b-field="selected" ${row.selected ? 'checked' : ''}>
+              <span>#${idx + 1}${row.qty > 1 ? ` (×${row.qty})` : ''}</span>
+              ${verdictPill}
+            </label>
+            <button type="button" class="clear-btn" data-b-remove="${idx}" aria-label="刪除此列">✕</button>
+          </div>
+          <select class="select batch-input-sm" data-b-field="itemId">
+            <option value="">＋ 新增為全新總本貨品</option>
+            ${masterOptionsHtml}
+          </select>
+          <div class="form-grid-2">
+            <input type="text" class="input batch-input-sm" data-b-field="name" value="${escapeHtml(row.name)}" placeholder="貨品名稱">
+            <input type="text" class="input batch-input-sm" data-b-field="spec" value="${escapeHtml(row.spec)}" placeholder="規格容量">
+          </div>
+          <div class="batch-grid-3">
+            <input type="number" inputmode="decimal" step="0.01" class="input input-highlight batch-input-sm" data-b-field="effectivePrice" value="${escapeHtml(row.effectivePrice)}" placeholder="實付單價">
+            <input type="number" inputmode="decimal" step="0.01" class="input batch-input-sm" data-b-field="singlePrice" value="${escapeHtml(row.singlePrice)}" placeholder="原價">
+            <input type="text" class="input batch-input-sm" data-b-field="promoCondition" value="${escapeHtml(row.promoCondition)}" placeholder="優惠條件">
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  // 設定各列的配對總本下拉選中狀態並綁定即時編輯事件
+  els['batch-items-list'].querySelectorAll('.batch-item-card').forEach((card) => {
+    const idx = Number(card.dataset.batchIdx);
+    const row = state.batchQueue[idx];
+    const sel = card.querySelector('select[data-b-field="itemId"]');
+    if (sel && row.itemId) sel.value = row.itemId;
+
+    card.querySelectorAll('[data-b-field]').forEach((input) => {
+      const evtName = input.type === 'checkbox' || input.tagName === 'SELECT' ? 'change' : 'input';
+      input.addEventListener(evtName, () => {
+        const field = input.dataset.bField;
+        if (field === 'selected') {
+          row.selected = input.checked;
+          renderBatchQueue();
+          return;
+        }
+        if (field === 'effectivePrice' || field === 'singlePrice') {
+          row[field] = Number(input.value) || 0;
+          if (state.receiptTotalPaid) renderBatchQueue();
+          return;
+        }
+        row[field] = input.value;
+        if (field === 'itemId') renderBatchQueue();
+      });
+    });
+
+    const rmBtn = card.querySelector('[data-b-remove]');
+    if (rmBtn) {
+      rmBtn.addEventListener('click', () => {
+        state.batchQueue.splice(idx, 1);
+        renderBatchQueue();
+      });
+    }
+  });
+}
+
+async function handleSubmitBatchQueue() {
+  const checkedRows = state.batchQueue.filter((r) => r.selected && r.name.trim() && Number(r.effectivePrice) > 0);
+  if (checkedRows.length === 0) {
+    showToast('請至少勾選 1 件有效金額的商品');
+    return;
+  }
+
+  els['btn-submit-batch'].disabled = true;
+  els['btn-submit-batch'].textContent = `⏳ 正在批次寫入 ${checkedRows.length} 件至 Google Sheets...`;
+
+  const batchNote = els['batch-notes-input'].value.trim();
+  const records = checkedRows.map((r) => {
+    const parsed = !r.totalAmount && r.spec ? parseSpecSummary(r.spec) : null;
+    return {
+      itemId: r.itemId || '',
+      name: r.name.trim(),
+      category: r.category || '其他',
+      spec: r.spec.trim(),
+      totalAmount: r.totalAmount || parsed?.totalAmount || '',
+      unit: r.unit || parsed?.unit || '個',
+      store: state.currentStore,
+      singlePrice: Number(r.singlePrice) || Number(r.effectivePrice),
+      effectivePrice: Number(r.effectivePrice),
+      promoCondition: r.promoCondition.trim() || '單件價',
+      inputMethod: r.inputMethod || '小票批量匯入',
+      notes: batchNote,
+    };
+  });
+
+  try {
+    const res = await submitPriceRecordsBatch(records);
+    if (Array.isArray(res?.items)) {
+      state.items = res.items;
+    } else {
+      await syncFromBackend(false);
+    }
+    state.batchQueue = [];
+    state.receiptTotalPaid = null;
+    els['batch-notes-input'].value = '';
+    els['receipt-progress-box'].hidden = true;
+    els['batch-progress-box'].hidden = true;
+    renderBatchQueue();
+    renderItemsList();
+    renderMatchedItemSelect();
+    showToast(`✅ 已成功批次寫入 ${res?.savedCount || records.length} 件【${state.currentStore}】格價紀錄！`);
+    switchTab('search');
+  } catch (err) {
+    showToast(`批次寫入失敗：${err.message}`);
+  } finally {
+    els['btn-submit-batch'].disabled = false;
+    renderBatchQueue();
+  }
+}
 
 function renderMatchedItemSelect() {
   const currentVal = els['form-matched-item'].value;

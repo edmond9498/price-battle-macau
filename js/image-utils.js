@@ -57,3 +57,10 @@ export function compressLabelImage(file, maxDimension = 1280, quality = 0.78) {
     reader.readAsDataURL(file);
   });
 }
+
+/**
+ * 購物小票專用高解析壓縮（保留 2048px 長邊讓細小的「單品促銷 -0.40」字體依然清晰銳利）
+ */
+export function compressReceiptImage(file) {
+  return compressLabelImage(file, 2048, 0.85);
+}

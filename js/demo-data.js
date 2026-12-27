@@ -352,3 +352,69 @@ export function simulateDemoOcr(currentStore = '來來', items = []) {
   ];
   return samplePool[Math.floor(Math.random() * samplePool.length)];
 }
+
+/**
+ * Demo 模式模擬整張澳門新苗超市小票拆解（含單品促銷、疊加 $21/2件 與跨口味 $29/4件）
+ */
+export function simulateDemoReceipt(defaultStore = '新苗', items = []) {
+  return {
+    store: '新苗',
+    branch: '石排灣',
+    receiptDate: todayStr(),
+    receiptTotalPaid: 75.8,
+    items: [
+      {
+        name: '營多撈麵（內銷裝）',
+        specText: '85g x 5包裝',
+        totalAmount: 425,
+        unit: 'g',
+        qty: 2,
+        singlePrice: 12.8,
+        effectivePrice: 10.5,
+        lineNetTotal: 21.0,
+        promoCondition: '買2件共$21',
+        category: '糧油麵食',
+        matchedItemId: items.find((i) => i.name.includes('營多'))?.itemId || '',
+      },
+      {
+        name: '日清合味道杯麵-香辣海鮮',
+        specText: '75g',
+        totalAmount: 75,
+        unit: 'g',
+        qty: 2,
+        singlePrice: 7.7,
+        effectivePrice: 7.25,
+        lineNetTotal: 14.5,
+        promoCondition: '買4件共$29',
+        category: '糧油麵食',
+        matchedItemId: '',
+      },
+      {
+        name: '日清合味道杯麵-海鮮',
+        specText: '72g',
+        totalAmount: 72,
+        unit: 'g',
+        qty: 2,
+        singlePrice: 7.7,
+        effectivePrice: 7.25,
+        lineNetTotal: 14.5,
+        promoCondition: '買4件共$29',
+        category: '糧油麵食',
+        matchedItemId: '',
+      },
+      {
+        name: '維他低糖豆奶',
+        specText: '1L',
+        totalAmount: 1000,
+        unit: 'ml',
+        qty: 2,
+        singlePrice: 14.5,
+        effectivePrice: 12.9,
+        lineNetTotal: 25.8,
+        promoCondition: '單品促銷',
+        category: '飲品乳製',
+        matchedItemId: '',
+      },
+    ],
+  };
+}

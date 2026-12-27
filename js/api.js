@@ -7,7 +7,7 @@
  */
 
 import { STORAGE_KEYS, loadSettings } from './config.js';
-import { createInitialDemoState, simulateDemoOcr } from './demo-data.js';
+import { createInitialDemoState, simulateDemoOcr, simulateDemoReceipt } from './demo-data.js';
 import { calculateStandardUnitPrice, roundPrice } from './price-utils.js';
 
 export function getAuthSession() {
@@ -142,6 +142,43 @@ export async function analyzeShelfLabel({ base64, mimeType, currentStore, itemsS
     currentStore,
     itemsSummary: itemsSummary || [],
   });
+}
+
+export async function analyzeReceiptImage({ base64, mimeType, defaultStore, itemsSummary }) {
+  const settings = loadSettings();
+  if (settings.demoMode) {
+    await new Promise((r) => setTimeout(r, 800));
+    const demoState = getDemoState();
+    return simulateDemoReceipt(defaultStore, demoState.items);
+  }
+
+  return callGas('ocr_receipt', {
+    imageBase64: base64,
+    mimeType: mimeType || 'image/jpeg',
+    defaultStore: defaultStore || '其他店舖',
+    itemsSummary: itemsSummary || [],
+  });
+}
+
+export async function submitPriceRecordsBatch(records) {
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error('沒有勾選任何商品');
+  }
+  const settings = loadSettings();
+  if (settings.demoMode) {
+    let lastRes = null;
+    for (const rec of records) {
+      lastRes = await submitPriceRecord(rec);
+    }
+    return { savedCount: records.length, items: lastRes?.items || getDemoState().items };
+  }
+
+  const data = await callGas('add_prices_batch', { records });
+  if (data?.items) {
+    const cached = getCachedBootstrap() || {};
+    saveCachedBootstrap({ ...cached, items: data.items, syncedAt: new Date().toISOString() });
+  }
+  return data;
 }
 
 export async function submitPriceRecord(record) {
