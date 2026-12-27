@@ -211,8 +211,14 @@ function doPost(e) {
     if (action === 'ocr_label') {
       return jsonOutput_({ ok: true, data: handleOcrLabel_(payload) });
     }
+    if (action === 'ocr_receipt') {
+      return jsonOutput_({ ok: true, data: handleOcrReceipt_(payload) });
+    }
     if (action === 'add_price') {
       return withLock_(() => jsonOutput_({ ok: true, data: handleAddPrice_(payload.record, user.email) }));
+    }
+    if (action === 'add_prices_batch') {
+      return withLock_(() => jsonOutput_({ ok: true, data: handleAddPricesBatch_(payload.records, user.email) }));
     }
     if (action === 'toggle_favorite') {
       return withLock_(() => jsonOutput_({ ok: true, data: handleToggleFavorite_(payload) }));
@@ -650,6 +656,211 @@ function handleAddPrice_(record, userEmail) {
   return { item: updatedItem, items: items };
 }
 
+/**
+ * 批次寫入多筆報價（供「拆解小票」與「批量上傳多張價錢牌」使用）
+ * 在單一 ScriptLock 內批量處理，20-30 件小票商品約 2-3 秒一次寫完三張表
+ */
+function handleAddPricesBatch_(records, userEmail) {
+  if (!Array.isArray(records) || records.length === 0) {
+    throw makeError_('缺少待寫入的商品紀錄清單', 'BAD_REQUEST');
+  }
+  if (records.length > 60) {
+    throw makeError_('單次批次上限為 60 件商品，請分批儲存', 'BAD_REQUEST');
+  }
+
+  const sheets = getSheets_();
+  const now = new Date();
+  const baseStamp = Utilities.formatDate(now, 'Asia/Macau', 'yyyyMMddHHmmss');
+  const timestamp = Utilities.formatDate(now, 'Asia/Macau', 'yyyy-MM-dd HH:mm:ss');
+  const today = Utilities.formatDate(now, 'Asia/Macau', 'yyyy-MM-dd');
+
+  const masterRows = readDataRows_(sheets.master, MASTER_HEADERS.length);
+  const masterRowById = {};
+  for (let i = 0; i < masterRows.length; i++) {
+    const id = String(masterRows[i][0] || '').trim();
+    if (id) masterRowById[id] = { rowIdx: i + 2, row: masterRows[i].slice() };
+  }
+
+  const matrixRows = readDataRows_(sheets.matrix, MATRIX_HEADERS.length);
+  const matrixRowById = {};
+  for (let i = 0; i < matrixRows.length; i++) {
+    const id = String(matrixRows[i][0] || '').trim();
+    if (id) matrixRowById[id] = { rowIdx: i + 2, row: matrixRows[i].slice() };
+  }
+
+  let nextMasterSeq = masterRows.length + 1;
+  const newMasterRows = [];
+  const newMatrixRows = [];
+  const newHistoryRows = [];
+  const matrixNotesQueue = [];
+  let savedCount = 0;
+
+  records.forEach(function (record, idx) {
+    if (!record || !record.name) return;
+    const effectivePrice = round2_(toNum_(record.effectivePrice));
+    if (effectivePrice <= 0) return;
+
+    const name = String(record.name).trim();
+    const category = String(record.category || '其他').trim();
+    const spec = String(record.spec || '').trim();
+    const totalAmount = toNum_(record.totalAmount) || '';
+    const unit = String(record.unit || '個').trim();
+    const store = String(record.store || '其他店舖').trim();
+    const singlePrice = round2_(toNum_(record.singlePrice) || effectivePrice);
+    const promoCondition = String(record.promoCondition || '單件價').trim();
+    const inputMethod = String(record.inputMethod || '小票批量匯入').trim();
+    const notes = String(record.notes || '').trim();
+    const unitPriceLabel = computeUnitPriceLabel_(effectivePrice, totalAmount, unit);
+
+    let itemId = String(record.itemId || '').trim();
+    const existingMaster = itemId ? masterRowById[itemId] : null;
+
+    if (!existingMaster) {
+      itemId = 'ITEM-' + String(nextMasterSeq).padStart(4, '0');
+      nextMasterSeq++;
+      const rowData = [
+        itemId,
+        category,
+        name,
+        spec,
+        totalAmount,
+        unit,
+        false,
+        effectivePrice,
+        store,
+        promoCondition,
+        unitPriceLabel,
+        today,
+        '',
+        '',
+        '',
+      ];
+      const newRowIdx = 2 + masterRows.length + newMasterRows.length;
+      newMasterRows.push(rowData);
+      masterRowById[itemId] = { rowIdx: newRowIdx, row: rowData.slice(), isNew: true };
+    } else {
+      const mRow = existingMaster.row;
+      mRow[1] = category || mRow[1];
+      mRow[2] = name || mRow[2];
+      mRow[3] = spec || mRow[3];
+      mRow[4] = totalAmount || mRow[4];
+      mRow[5] = unit || mRow[5];
+      const currentLowest = toNum_(mRow[7]);
+      if (!currentLowest || effectivePrice <= currentLowest) {
+        mRow[7] = effectivePrice;
+        mRow[8] = store;
+        mRow[9] = promoCondition;
+        mRow[10] = unitPriceLabel || mRow[10];
+        mRow[11] = today;
+      }
+      if (!existingMaster.isNew) {
+        sheets.master.getRange(existingMaster.rowIdx, 2, 1, 11).setValues([mRow.slice(1, 12)]);
+      } else {
+        const localIdx = existingMaster.rowIdx - 2 - masterRows.length;
+        if (localIdx >= 0 && localIdx < newMasterRows.length) {
+          newMasterRows[localIdx] = mRow.slice();
+        }
+      }
+    }
+
+    // 2. 紀錄流水帳列
+    const recordId = 'REC-' + baseStamp + '-' + String(idx + 1).padStart(2, '0');
+    newHistoryRows.push([
+      recordId,
+      timestamp,
+      itemId,
+      name,
+      spec,
+      store,
+      effectivePrice,
+      singlePrice,
+      promoCondition,
+      unitPriceLabel,
+      inputMethod,
+      userEmail || '',
+      notes,
+    ]);
+
+    // 3. 更新橫向比價表列與備註
+    let storeColOffset = TRACKED_STORES.indexOf(store);
+    if (storeColOffset === -1) storeColOffset = TRACKED_STORES.indexOf('其他店舖');
+    const storeCol = 6 + storeColOffset; // 1-based col
+
+    const noteText =
+      `店舖：${store}\n` +
+      `折算入手價：MOP $${effectivePrice.toFixed(2)}\n` +
+      `單買標價：MOP $${singlePrice.toFixed(2)}\n` +
+      `優惠條件：${promoCondition}\n` +
+      `更新日期：${today}`;
+
+    const existingMatrix = matrixRowById[itemId];
+    if (!existingMatrix) {
+      const mRow = new Array(MATRIX_HEADERS.length).fill('');
+      mRow[0] = itemId;
+      mRow[1] = name;
+      mRow[2] = spec;
+      mRow[3] = effectivePrice;
+      mRow[4] = store;
+      mRow[storeCol - 1] = effectivePrice;
+      const newMatRowIdx = 2 + matrixRows.length + newMatrixRows.length;
+      newMatrixRows.push(mRow);
+      matrixRowById[itemId] = { rowIdx: newMatRowIdx, row: mRow.slice(), isNew: true };
+      matrixNotesQueue.push({ rowIdx: newMatRowIdx, col: storeCol, note: noteText });
+    } else {
+      const mRow = existingMatrix.row;
+      mRow[1] = name;
+      mRow[2] = spec;
+      mRow[storeCol - 1] = effectivePrice;
+      let minVal = Infinity;
+      let minStore = '';
+      for (let j = 0; j < TRACKED_STORES.length; j++) {
+        const val = toNum_(mRow[5 + j]);
+        if (val > 0 && val < minVal) {
+          minVal = val;
+          minStore = TRACKED_STORES[j];
+        }
+      }
+      if (minVal < Infinity) {
+        mRow[3] = minVal;
+        mRow[4] = minStore;
+      }
+      if (!existingMatrix.isNew) {
+        sheets.matrix.getRange(existingMatrix.rowIdx, 2, 1, MATRIX_HEADERS.length - 1).setValues([mRow.slice(1)]);
+      } else {
+        const localIdx = existingMatrix.rowIdx - 2 - matrixRows.length;
+        if (localIdx >= 0 && localIdx < newMatrixRows.length) {
+          newMatrixRows[localIdx] = mRow.slice();
+        }
+      }
+      matrixNotesQueue.push({ rowIdx: existingMatrix.rowIdx, col: storeCol, note: noteText });
+    }
+
+    savedCount++;
+  });
+
+  if (newMasterRows.length > 0) {
+    sheets.master
+      .getRange(sheets.master.getLastRow() + 1, 1, newMasterRows.length, MASTER_HEADERS.length)
+      .setValues(newMasterRows);
+  }
+  if (newMatrixRows.length > 0) {
+    sheets.matrix
+      .getRange(sheets.matrix.getLastRow() + 1, 1, newMatrixRows.length, MATRIX_HEADERS.length)
+      .setValues(newMatrixRows);
+  }
+  if (newHistoryRows.length > 0) {
+    sheets.history
+      .getRange(sheets.history.getLastRow() + 1, 1, newHistoryRows.length, HISTORY_HEADERS.length)
+      .setValues(newHistoryRows);
+  }
+  matrixNotesQueue.forEach(function (entry) {
+    sheets.matrix.getRange(entry.rowIdx, entry.col).setNote(entry.note);
+  });
+
+  const items = readFullItems_(sheets);
+  return { savedCount: savedCount, items: items };
+}
+
 function upsertMatrixRow_(matrixSheet, info) {
   const rows = readDataRows_(matrixSheet, MATRIX_HEADERS.length);
   let rowIndex = -1;
@@ -766,7 +977,73 @@ function handlePromoteOnlineDeal_(payload, userEmail) {
   );
 }
 
-/* ==================== Gemini 貨架價錢牌 AI 辨識 ==================== */
+/* ==================== Gemini 貨架價錢牌 & 購物小票 AI 辨識 ==================== */
+
+function callGeminiVisionJson_(prompt, imageBase64, mimeType, apiKey) {
+  const models = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-flash-latest'];
+  const errors = [];
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const genCfg = {
+      temperature: 0.1,
+      maxOutputTokens: 16384,
+      responseMimeType: 'application/json',
+    };
+    if (model.indexOf('3.8') !== -1 || model.indexOf('latest') !== -1) {
+      genCfg.thinkingConfig = { thinkingLevel: 'low' };
+    }
+
+    const body = {
+      contents: [
+        {
+          parts: [
+            { text: prompt },
+            {
+              inline_data: {
+                mime_type: mimeType,
+                data: imageBase64,
+              },
+            },
+          ],
+        },
+      ],
+      generationConfig: genCfg,
+    };
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const resp = UrlFetchApp.fetch(endpoint, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: {
+        'x-goog-api-key': apiKey,
+      },
+      payload: JSON.stringify(body),
+      muteHttpExceptions: true,
+    });
+    if (resp.getResponseCode() === 200) {
+      const json = JSON.parse(resp.getContentText());
+      const parts =
+        (json.candidates &&
+          json.candidates[0] &&
+          json.candidates[0].content &&
+          json.candidates[0].content.parts) ||
+        [];
+      const textParts = parts.filter(function (p) {
+        return p && !p.thought && p.text;
+      });
+      const text = textParts.length > 0 ? textParts[textParts.length - 1].text : '';
+      if (text) {
+        return parseGeminiJson_(text);
+      }
+      errors.push(`${model}: empty response`);
+    } else {
+      errors.push(`${model} HTTP ${resp.getResponseCode()}: ${resp.getContentText().slice(0, 160)}`);
+    }
+  }
+
+  throw makeError_(`Gemini 圖片辨識失敗（${errors.join(' | ')}）`, 'OCR_FAILED');
+}
 
 function handleOcrLabel_(payload) {
   const imageBase64 = String(payload.imageBase64 || '').trim();
@@ -801,62 +1078,60 @@ function handleOcrLabel_(payload) {
     JSON.stringify(itemsSummary),
   ].join('\n');
 
-  const body = {
-    contents: [
-      {
-        parts: [
-          { text: prompt },
-          {
-            inline_data: {
-              mime_type: mimeType,
-              data: imageBase64,
-            },
-          },
-        ],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-    },
-  };
+  return callGeminiVisionJson_(prompt, imageBase64, mimeType, apiKey);
+}
 
-  const models = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite'];
-  const errors = [];
-  for (let i = 0; i < models.length; i++) {
-    const endpoint =
-      `https://generativelanguage.googleapis.com/v1beta/models/${models[i]}:generateContent`;
-    const resp = UrlFetchApp.fetch(endpoint, {
-      method: 'post',
-      contentType: 'application/json',
-      headers: {
-        'x-goog-api-key': apiKey,
-      },
-      payload: JSON.stringify(body),
-      muteHttpExceptions: true,
-    });
-    if (resp.getResponseCode() === 200) {
-      const json = JSON.parse(resp.getContentText());
-      const parts =
-        (json.candidates &&
-          json.candidates[0] &&
-          json.candidates[0].content &&
-          json.candidates[0].content.parts) ||
-        [];
-      const textParts = parts.filter(function (p) {
-        return p && !p.thought && p.text;
-      });
-      const text = textParts.length > 0 ? textParts[textParts.length - 1].text : '';
-      if (text) {
-        return parseGeminiJson_(text);
-      }
-      errors.push(`${models[i]}: empty response`);
-    } else {
-      errors.push(`${models[i]} HTTP ${resp.getResponseCode()}: ${resp.getContentText().slice(0, 180)}`);
-    }
+/**
+ * 澳門超市與藥房購物小票（收據）整單批量拆解
+ * 精準扣除單品促銷、疊加多件優惠與跨口味合併滿減（如 $29/4件），算出每項商品實際淨入手單價
+ */
+function handleOcrReceipt_(payload) {
+  const imageBase64 = String(payload.imageBase64 || '').trim();
+  if (!imageBase64) {
+    throw makeError_('未提供小票圖片資料', 'BAD_REQUEST');
   }
+  const mimeType = String(payload.mimeType || 'image/jpeg');
+  const defaultStore = String(payload.defaultStore || '其他店舖');
+  const itemsSummary = Array.isArray(payload.itemsSummary) ? payload.itemsSummary.slice(0, 120) : [];
 
-  throw makeError_(`Gemini 圖片辨識失敗（${errors.join(' | ')}）`, 'OCR_FAILED');
+  const apiKey = getScriptProp_('GEMINI_API_KEY', true);
+  const prompt = [
+    '你是專精澳門超級市場及藥房購物小票（收據／單據）拆解的會計與格價專家。',
+    '請仔細讀取這張澳門小票上的每一個貨品列，精準扣除所有促銷折扣，算出每項貨品「折後實際入手單件價 (MOP)」。',
+    '核心拆解規則（極重要）：',
+    '1. 自動辨識店舖名稱並歸類為以下標準值之一：來來 / 新苗 / 百佳/TASTE / 泰豐 / 宏基 / 大昌食品 / 成昌 / 非凡藥房 / 便民藥房 / 萬寧 / 屈臣氏 / 其他店舖（若看不清則填預設值：' + defaultStore + '），並抽出分店名稱（例如：石排灣、高士德）。',
+    '2. 單品促銷扣除：若商品下方緊跟「單品促銷 優惠數量N -X.XX」，請將該商品金額減去折扣後再除以數量，得出 `effectivePrice`（四捨五入至 2 位小數），`singlePrice` 保留折扣前單價。',
+    '3. 疊加多件優惠：若同一商品下方同時出現多行負數（例如先「單品促銷 -4.00」再「$21/2件 -0.60」），必須把所有折扣累加扣除（例：(25.60 - 4.00 - 0.60) / 2 = 10.50），`promoCondition` 寫「買2件共$21」。',
+    '4. 跨口味合併多件優惠：若兩項同系列不同口味商品（例如合味道香辣海鮮 qty=2 + 合味道海鮮 qty=2）下方共用一行「$29/4件 -1.80」，請將該優惠均攤到參與的每一項商品上（例：每杯 effectivePrice = 29 / 4 = 7.25，`promoCondition` 寫「買4件共$29」）。',
+    '5. 自動跳過非商品項目：如膠袋費、環保袋、抹零、合計、實付、找續、會員積分、支付方式。',
+    '6. 同時讀出小票底部的「實際應付金額」填入 `receiptTotalPaid`（若小票被切斷沒拍到底部則填 null），方便前端幫用戶自動驗算總額。',
+    '請只回傳嚴格 JSON 物件：',
+    '{',
+    '  "store": "新苗",',
+    '  "branch": "石排灣",',
+    '  "receiptDate": "YYYY-MM-DD 或空字串",',
+    '  "receiptTotalPaid": 330.30,',
+    '  "items": [',
+    '    {',
+    '      "name": "繁體中文商品名稱（去掉規格單位後保持乾淨好搜，例：維他低糖豆奶）",',
+    '      "specText": "從品名拆出的規格容量，例：1L / 100g x 5包 / 969g",',
+    '      "totalAmount": 1000,',
+    '      "unit": "ml" 或 "g" 或 "個",',
+    '      "qty": 2,',
+    '      "singlePrice": 14.50,',
+    '      "effectivePrice": 12.90,',
+    '      "lineNetTotal": 25.80,',
+    '      "promoCondition": "單品促銷 / 買2件共$21 / 買4件共$29 / 單件價",',
+    '      "category": "飲品乳製" | "糧油麵食" | "零食餅乾" | "凍肉急凍" | "藥房護理" | "家居清潔" | "其他",',
+    '      "matchedItemId": "若與下方總本同款同規格填其 id，否則填 \'\'"',
+    '    }',
+    '  ]',
+    '}',
+    '現有物品總本清單（供自動配對 matchedItemId）：',
+    JSON.stringify(itemsSummary),
+  ].join('\n');
+
+  return callGeminiVisionJson_(prompt, imageBase64, mimeType, apiKey);
 }
 
 function parseGeminiJson_(text) {
