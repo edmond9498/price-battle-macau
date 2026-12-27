@@ -78,12 +78,12 @@
         <div id="items-list" class="items-list"></div>
       </section>
 
-      <!-- 分頁 2：📷 拍照 / 手動報價 -->
-      <section id="tab-record" class="tab-panel" aria-label="拍照與手動報價">
-        <!-- 目前逛緊邊間店記憶開關 -->
+      <!-- 分頁 2：📷 報價（小票拆解 / 批量多圖 / 單件手動） -->
+      <section id="tab-record" class="tab-panel" aria-label="拍照、小票拆解與批量報價">
+        <!-- 目前店舖選擇與記憶開關（拆解小票時亦會自動偵測店名） -->
         <div class="card store-memory-card">
           <div class="card-header-row">
-            <span class="section-label">📍 目前逛緊邊間店（自動記憶免重選）</span>
+            <span class="section-label">📍 店舖（拆解小票會自動識別，亦可手動切換）</span>
             <span id="active-store-pill" class="active-store-pill">來來</span>
           </div>
           <div id="store-selector-groups" class="store-groups"></div>
@@ -92,122 +92,187 @@
           </div>
         </div>
 
-        <!-- 拍貨架價錢牌（AI 自動填表） -->
-        <div class="card camera-card">
+        <!-- 三合一報價模式切換 -->
+        <div class="segmented-control segmented-3" role="tablist" aria-label="報價模式">
+          <button id="btn-mode-receipt" type="button" class="seg-btn active" data-record-mode="receipt">🧾 拆解小票</button>
+          <button id="btn-mode-batch" type="button" class="seg-btn" data-record-mode="batch">🖼️ 批量多圖</button>
+          <button id="btn-mode-single" type="button" class="seg-btn" data-record-mode="single">✏️ 單件／手動</button>
+        </div>
+
+        <!-- 模式 1：🧾 購物小票整單拆解 -->
+        <div id="record-receipt-panel" class="card">
+          <p class="helper-text" style="margin:0 0 10px;">
+            買完返屋企直接拍整張小票（長單可從相簿多選分段拍），AI 會自動辨識店舖、扣除單品促銷與多件滿減，算出每件實付淨單價並核對總額。
+          </p>
           <div class="camera-actions">
             <label class="btn btn-primary camera-btn">
-              <span>📷 拍貨架價錢牌（AI 自動填表）</span>
-              <input id="input-camera" type="file" accept="image/*" capture="environment" hidden>
+              <span>📷 拍購物小票</span>
+              <input id="input-receipt-camera" type="file" accept="image/*" capture="environment" hidden>
             </label>
             <label class="btn btn-secondary gallery-btn">
-              <span>🖼️ 相簿</span>
-              <input id="input-gallery" type="file" accept="image/*" hidden>
+              <span>🖼️ 相簿選小票（可多選）</span>
+              <input id="input-receipt-gallery" type="file" accept="image/*" multiple hidden>
             </label>
           </div>
+          <div id="receipt-progress-box" class="batch-progress-box" hidden></div>
+        </div>
 
-          <div id="ocr-preview-wrap" class="ocr-preview-wrap" hidden>
-            <img id="ocr-preview-img" class="ocr-preview-img" alt="貨架價錢牌預覽">
-            <div id="ocr-status-box" class="ocr-status-box"></div>
+        <!-- 模式 2：🖼️ 相簿批量上傳多張貨架價錢牌 -->
+        <div id="record-batch-panel" class="card" hidden>
+          <p class="helper-text" style="margin:0 0 10px;">
+            逛超市時用手機原生相機隨手連拍多張貨架價錢牌，回家後在此一次從相簿多選上傳（支援一次選 2–15 張），自動全部排隊辨識後一鍵寫入。
+          </p>
+          <label class="btn btn-primary btn-block">
+            <span>🖼️ 從相簿一次多選多張價錢牌圖片</span>
+            <input id="input-batch-labels" type="file" accept="image/*" multiple hidden>
+          </label>
+          <div id="batch-progress-box" class="batch-progress-box" hidden></div>
+        </div>
+
+        <!-- 統一批量核對清單（小票拆解與批量多圖共用） -->
+        <div id="batch-review-panel" class="card batch-review-panel" hidden>
+          <div class="card-header-row">
+            <span class="section-label">📋 批量辨識核對清單</span>
+            <div class="batch-top-actions">
+              <button id="btn-batch-toggle-all" type="button" class="btn btn-outline btn-sm">全選/取消</button>
+              <button id="btn-batch-clear" type="button" class="btn btn-danger-outline btn-sm">清空</button>
+            </div>
+          </div>
+
+          <div id="batch-audit-banner" class="batch-audit-banner" hidden></div>
+
+          <div class="form-row" style="margin-bottom:10px;">
+            <label class="field-label" for="batch-notes-input">整批備註（如分店名／購物日期）</label>
+            <input id="batch-notes-input" type="text" class="input" placeholder="例：石排灣分店小票">
+          </div>
+
+          <div id="batch-items-list" class="batch-items-list"></div>
+
+          <div class="batch-footer-cta">
+            <button id="btn-submit-batch" type="button" class="btn btn-primary btn-block">
+              💾 一鍵批次寫入 Google Sheets（0 件）
+            </button>
           </div>
         </div>
 
-        <!-- 現場「買唔買得過」即時紅綠燈號 -->
-        <div id="verdict-banner" class="verdict-banner" hidden></div>
+        <!-- 模式 3：✏️ 單件拍價錢牌與手動輸入（保留原功能） -->
+        <div id="record-single-panel" hidden>
+          <div class="card camera-card">
+            <div class="camera-actions">
+              <label class="btn btn-primary camera-btn">
+                <span>📷 拍貨架價錢牌（AI 自動填表）</span>
+                <input id="input-camera" type="file" accept="image/*" capture="environment" hidden>
+              </label>
+              <label class="btn btn-secondary gallery-btn">
+                <span>🖼️ 相簿</span>
+                <input id="input-gallery" type="file" accept="image/*" hidden>
+              </label>
+            </div>
 
-        <!-- 報價確認與手動輸入表單 -->
-        <form id="price-form" class="card price-form">
-          <div class="form-row">
-            <label class="field-label" for="form-matched-item">配對物品總本</label>
-            <select id="form-matched-item" class="select">
-              <option value="">＋ 新增為全新總本貨品</option>
-            </select>
+            <div id="ocr-preview-wrap" class="ocr-preview-wrap" hidden>
+              <img id="ocr-preview-img" class="ocr-preview-img" alt="貨架價錢牌預覽">
+              <div id="ocr-status-box" class="ocr-status-box"></div>
+            </div>
           </div>
 
-          <div class="form-row">
-            <label class="field-label" for="form-name">貨品名稱 *</label>
-            <input id="form-name" type="text" class="input" required placeholder="例如：維他檸檬茶（原味）">
-          </div>
+          <!-- 現場「買唔買得過」即時紅綠燈號 -->
+          <div id="verdict-banner" class="verdict-banner" hidden></div>
 
-          <div class="form-grid-2">
+          <!-- 報價確認與手動輸入表單 -->
+          <form id="price-form" class="card price-form">
             <div class="form-row">
-              <label class="field-label" for="form-category">分類</label>
-              <select id="form-category" class="select"></select>
+              <label class="field-label" for="form-matched-item">配對物品總本</label>
+              <select id="form-matched-item" class="select">
+                <option value="">＋ 新增為全新總本貨品</option>
+              </select>
             </div>
-            <div class="form-row">
-              <label class="field-label" for="form-spec">規格包裝</label>
-              <input id="form-spec" type="text" class="input" placeholder="例：250ml x 6包">
-            </div>
-          </div>
 
-          <div class="form-grid-2">
             <div class="form-row">
-              <label class="field-label" for="form-total-amount">標準總量（算單位價用）</label>
-              <input id="form-total-amount" type="number" inputmode="decimal" step="any" class="input" placeholder="例：1500">
+              <label class="field-label" for="form-name">貨品名稱 *</label>
+              <input id="form-name" type="text" class="input" required placeholder="例如：維他檸檬茶（原味）">
             </div>
-            <div class="form-row">
-              <label class="field-label" for="form-unit">單位</label>
-              <select id="form-unit" class="select"></select>
-            </div>
-          </div>
 
-          <div class="form-row">
-            <span class="field-label">計價優惠模式</span>
-            <div id="promo-type-pills" class="promo-type-pills"></div>
-          </div>
-
-          <div class="form-grid-2">
-            <div class="form-row">
-              <label class="field-label" for="form-single-price">單買一件標價 (MOP)</label>
-              <input id="form-single-price" type="number" inputmode="decimal" step="0.01" min="0" class="input" placeholder="18.5">
-            </div>
-            <div class="form-row" id="wrap-multi-qty" hidden>
-              <label class="field-label" for="form-multi-qty">需買件數</label>
-              <input id="form-multi-qty" type="number" inputmode="numeric" min="2" value="2" class="input">
-            </div>
-            <div class="form-row" id="wrap-multi-total" hidden>
-              <label class="field-label" for="form-multi-total">多件合共總價 (MOP)</label>
-              <input id="form-multi-total" type="number" inputmode="decimal" step="0.01" min="0" class="input" placeholder="33.0">
-            </div>
-            <div class="form-row" id="wrap-buy-qty" hidden>
-              <label class="field-label" for="form-buy-qty">買幾件</label>
-              <input id="form-buy-qty" type="number" inputmode="numeric" min="1" value="2" class="input">
-            </div>
-            <div class="form-row" id="wrap-free-qty" hidden>
-              <label class="field-label" for="form-free-qty">送幾件</label>
-              <input id="form-free-qty" type="number" inputmode="numeric" min="1" value="1" class="input">
-            </div>
-            <div class="form-row" id="wrap-member-price" hidden>
-              <label class="field-label" for="form-member-price">會員折實價 (MOP)</label>
-              <input id="form-member-price" type="number" inputmode="decimal" step="0.01" min="0" class="input" placeholder="16.0">
-            </div>
-          </div>
-
-          <div class="effective-box">
             <div class="form-grid-2">
               <div class="form-row">
-                <label class="field-label" for="form-effective-price">折算最低入手單價 (MOP) *</label>
-                <input id="form-effective-price" type="number" inputmode="decimal" step="0.01" min="0.01" required class="input input-highlight" placeholder="16.5">
+                <label class="field-label" for="form-category">分類</label>
+                <select id="form-category" class="select"></select>
               </div>
               <div class="form-row">
-                <label class="field-label" for="form-promo-condition">優惠條件標籤</label>
-                <input id="form-promo-condition" type="text" class="input" value="單件價" placeholder="例：買2件共$33">
+                <label class="field-label" for="form-spec">規格包裝</label>
+                <input id="form-spec" type="text" class="input" placeholder="例：250ml x 6包">
               </div>
             </div>
-            <div id="unit-price-preview" class="unit-price-preview">標準單位價：--</div>
-          </div>
 
-          <div class="form-row">
-            <label class="field-label" for="form-notes">備註（選填，如分店／到期日）</label>
-            <input id="form-notes" type="text" class="input" placeholder="例：高士德分店特價至本週日">
-          </div>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label class="field-label" for="form-total-amount">標準總量（算單位價用）</label>
+                <input id="form-total-amount" type="number" inputmode="decimal" step="any" class="input" placeholder="例：1500">
+              </div>
+              <div class="form-row">
+                <label class="field-label" for="form-unit">單位</label>
+                <select id="form-unit" class="select"></select>
+              </div>
+            </div>
 
-          <input id="form-input-method" type="hidden" value="手動輸入">
+            <div class="form-row">
+              <span class="field-label">計價優惠模式</span>
+              <div id="promo-type-pills" class="promo-type-pills"></div>
+            </div>
 
-          <div class="form-actions">
-            <button id="btn-reset-form" type="button" class="btn btn-outline">清空</button>
-            <button id="btn-submit-price" type="submit" class="btn btn-primary btn-grow">💾 儲存至 Google Sheets</button>
-          </div>
-        </form>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label class="field-label" for="form-single-price">單買一件標價 (MOP)</label>
+                <input id="form-single-price" type="number" inputmode="decimal" step="0.01" min="0" class="input" placeholder="18.5">
+              </div>
+              <div class="form-row" id="wrap-multi-qty" hidden>
+                <label class="field-label" for="form-multi-qty">需買件數</label>
+                <input id="form-multi-qty" type="number" inputmode="numeric" min="2" value="2" class="input">
+              </div>
+              <div class="form-row" id="wrap-multi-total" hidden>
+                <label class="field-label" for="form-multi-total">多件合共總價 (MOP)</label>
+                <input id="form-multi-total" type="number" inputmode="decimal" step="0.01" min="0" class="input" placeholder="33.0">
+              </div>
+              <div class="form-row" id="wrap-buy-qty" hidden>
+                <label class="field-label" for="form-buy-qty">買幾件</label>
+                <input id="form-buy-qty" type="number" inputmode="numeric" min="1" value="2" class="input">
+              </div>
+              <div class="form-row" id="wrap-free-qty" hidden>
+                <label class="field-label" for="form-free-qty">送幾件</label>
+                <input id="form-free-qty" type="number" inputmode="numeric" min="1" value="1" class="input">
+              </div>
+              <div class="form-row" id="wrap-member-price" hidden>
+                <label class="field-label" for="form-member-price">會員折實價 (MOP)</label>
+                <input id="form-member-price" type="number" inputmode="decimal" step="0.01" min="0" class="input" placeholder="16.0">
+              </div>
+            </div>
+
+            <div class="effective-box">
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label class="field-label" for="form-effective-price">折算最低入手單價 (MOP) *</label>
+                  <input id="form-effective-price" type="number" inputmode="decimal" step="0.01" min="0.01" required class="input input-highlight" placeholder="16.5">
+                </div>
+                <div class="form-row">
+                  <label class="field-label" for="form-promo-condition">優惠條件標籤</label>
+                  <input id="form-promo-condition" type="text" class="input" value="單件價" placeholder="例：買2件共$33">
+                </div>
+              </div>
+              <div id="unit-price-preview" class="unit-price-preview">標準單位價：--</div>
+            </div>
+
+            <div class="form-row">
+              <label class="field-label" for="form-notes">備註（選填，如分店／到期日）</label>
+              <input id="form-notes" type="text" class="input" placeholder="例：高士德分店特價至本週日">
+            </div>
+
+            <input id="form-input-method" type="hidden" value="手動輸入">
+
+            <div class="form-actions">
+              <button id="btn-reset-form" type="button" class="btn btn-outline">清空</button>
+              <button id="btn-submit-price" type="submit" class="btn btn-primary btn-grow">💾 儲存至 Google Sheets</button>
+            </div>
+          </form>
+        </div>
       </section>
 
       <!-- 分頁 3：📰 每日精確特價與海報日報（零外部連結） -->

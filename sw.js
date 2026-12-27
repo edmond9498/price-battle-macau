@@ -1,4 +1,4 @@
-const CACHE_NAME = 'price-battle-macau-v2';
+const CACHE_NAME = 'price-battle-macau-v3';
 
 const PRECACHE_ASSETS = [
   './',
