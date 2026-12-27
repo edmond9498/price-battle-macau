@@ -1558,6 +1558,132 @@ button {
   font-size: 13px;
 }
 
+/* 小票拆解與批量多圖上傳核對清單 */
+.segmented-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.batch-progress-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--info-soft);
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.batch-top-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.batch-audit-banner {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.batch-audit-banner.ok {
+  background: var(--primary-soft);
+  border: 1px solid #34d399;
+  color: #065f46;
+}
+
+.batch-audit-banner.warn {
+  background: var(--accent-soft);
+  border: 1px solid #fbbf24;
+  color: #92400e;
+}
+
+.batch-items-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.batch-item-card {
+  border: 1.5px solid var(--border);
+  border-radius: 14px;
+  padding: 10px;
+  background: var(--surface-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.batch-item-card.unchecked {
+  opacity: 0.52;
+}
+
+.batch-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.batch-item-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.batch-item-check input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--primary);
+}
+
+.mini-verdict {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.mini-verdict.new_low,
+.mini-verdict.tie_low {
+  background: var(--primary-soft);
+  color: #065f46;
+}
+
+.mini-verdict.expensive,
+.mini-verdict.close {
+  background: var(--danger-soft);
+  color: #991b1b;
+}
+
+.mini-verdict.new_item {
+  background: var(--info-soft);
+  color: #1e40af;
+}
+
+.batch-grid-3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.2fr;
+  gap: 6px;
+}
+
+.batch-input-sm {
+  padding: 8px 9px;
+  border-radius: 10px;
+}
+
+.batch-footer-cta {
+  position: sticky;
+  bottom: calc(var(--nav-height) + env(safe-area-inset-bottom) + 8px);
+  margin-top: 12px;
+  padding-top: 8px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, #ffffff 28%);
+}
+
 /* Toast */
 .toast {
   position: fixed;
